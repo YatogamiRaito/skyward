@@ -69,8 +69,13 @@ fn bytes(p: &Partition) -> u64 {
 /// Map partition `p` from super read-only with device-mapper and mount it
 /// over its point. A device that does not mount is removed again.
 fn map_and_mount(p: &Partition, devices: &[(u32, u32)], slot: Slot) -> Result<Mounted> {
+    map_and_mount_as(p, devices, base(p, slot))
+}
+
+/// Map partition `p` read-only and mount it over the mount point of `base`.
+fn map_and_mount_as(p: &Partition, devices: &[(u32, u32)], base: &str) -> Result<Mounted> {
     let device = dm::create(&p.name, &targets(p, devices), true)?;
-    let mount_point = mount_point(base(p, slot));
+    let mount_point = mount_point(base);
     let mounted = (|| -> Result<String> {
         fs::create_dir_all(&mount_point).with_context(|| format!("create {}", mount_point.display()))?;
         Ok(mount::mount_ro_over(&device, &mount_point).with_context(|| format!("mount {}", p.name))?.to_string())
@@ -139,6 +144,55 @@ pub fn mount_partitions(slot: Slot) -> Result<Mounts> {
         mounts.partitions.push(mounted);
     }
     Ok(mounts)
+}
+
+/// The partitions a phone without A/B slots keeps in super, each by its own
+/// name: those of its one metadata slot that hold data.
+fn single_partitions(md: &Metadata) -> Vec<&Partition> {
+    md.partitions.iter().filter(|p| !p.extents.is_empty() && p.attributes & ATTR_DISABLED == 0 && !p.name.ends_with("-cow")).collect()
+}
+
+/// On a phone without A/B slots, map the partitions in super from its one
+/// metadata slot and mount them, all read-only, each over the mount point
+/// of its own name: /vendor, /odm, /mnt/system. A partition an earlier run
+/// of the recovery service mounted, and that still shows, is taken as it
+/// is. Such a phone has no update snapshots, and /metadata is not needed.
+pub fn mount_single() -> Result<Mounts> {
+    let super_dev = super_device();
+    let md = skyward_lp::read(&super_dev, 0)?;
+    let devices = block_devices(&md, &super_dev)?;
+    let mut mounts = Mounts { partitions: Vec::new(), damaged: md.damaged.clone() };
+    for p in single_partitions(&md) {
+        let point = mount_point(&p.name);
+        if let Some(dev) = dm::status(&p.name)? {
+            if let Some(shown) = mount::visible(&point)?.filter(|v| v.device == dev) {
+                let device = Path::new("/dev/block").join(dm_node(&p.name)?);
+                mounts.partitions.push(Mounted { partition: p.name.clone(), device, mount_point: point, filesystem: shown.filesystem });
+                continue;
+            }
+            // Mapped by an earlier run and not mounted: mapped afresh.
+            dm::remove(&p.name)?;
+        }
+        mounts.partitions.push(map_and_mount_as(p, &devices, &p.name)?);
+    }
+    Ok(mounts)
+}
+
+/// On a phone without A/B slots, unmount the partitions in super before an
+/// install script runs and leave them mapped, read-only: a script that
+/// rewrites super, as Android's updater does, takes the mappings apart
+/// itself, and one that only reads, as a kernel update reading the
+/// installed system's build, finds /dev/block/mapper/<name> there.
+pub fn release_single() -> Result<()> {
+    let md = skyward_lp::read(&super_device(), 0)?;
+    for p in single_partitions(&md).into_iter().rev() {
+        let Some(dev) = dm::status(&p.name)? else { continue };
+        let point = mount_point(&p.name);
+        if mount::visible(&point)?.is_some_and(|v| v.device == dev) {
+            mount::umount_over(&point)?;
+        }
+    }
+    Ok(())
 }
 
 /// Start merging the update into `slot`, the slot it went to and the phone
@@ -301,6 +355,7 @@ fn remake_on(super_dev: &Path, slot: Slot, base_name: &str, bytes: u64) -> Resul
     md.resize(&name, bytes)?;
     let p = md.partition(&name).expect("resizing keeps the partition");
     if p.extents != before {
+        skyward_block::guard::check(super_dev)?;
         skyward_lp::write(super_dev, &md, &[Slot::A.number(), Slot::B.number()])?;
     }
     let table = targets(p, &block_devices(&md, super_dev)?);

@@ -527,6 +527,9 @@ pub fn flash<R: Read + Seek>(image: &mut R, len: u64, devices: &[PathBuf], progr
 /// `progress` hears the bytes written and read back so far, of all.
 pub fn write<R: Read + Seek>(image: &mut R, layout: &Layout, devices: &[PathBuf], footer: bool, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
     ensure!(!devices.is_empty(), "no partition to write");
+    for path in devices {
+        skyward_block::guard::check(path)?;
+    }
     let mut outs = Vec::with_capacity(devices.len());
     for path in devices {
         let mut f = OpenOptions::new().read(true).write(true).open(path).with_context(|| format!("open {}", path.display()))?;
@@ -953,6 +956,38 @@ mod tests {
         let mut seen = Vec::new();
         flash(&mut Cursor::new(image), image.len() as u64, devices, &mut |done, total| seen.push((done, total)))?;
         Ok(seen)
+    }
+
+    #[test]
+    fn a_partition_the_device_holds_is_not_written_by_any_name() {
+        // As /dev/block/by-name: a link to the partition, held by the guard
+        // the device's configuration asks for, beside one it does not hold.
+        let dir = tempfile::tempdir().unwrap();
+        let by_name = dir.path().join("by-name");
+        std::fs::create_dir(&by_name).unwrap();
+        let held = partition(dir.path(), "sda5", 1 << 20);
+        let free = partition(dir.path(), "sda6", 1 << 20);
+        std::os::unix::fs::symlink(&held, by_name.join("xbl")).unwrap();
+        std::os::unix::fs::symlink(&free, by_name.join("dtbo")).unwrap();
+        // The guard is the process's: the other tests find none once this
+        // one ends, however it ends.
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                skyward_block::guard::put(skyward_block::guard::Guard::default());
+            }
+        }
+        let _restore = Restore;
+        skyward_block::guard::put(skyward_block::guard::Guard::new(&by_name, &["xbl".to_string()]));
+        let image = vec![0x11u8; 4096];
+        for target in [by_name.join("xbl"), held.clone()] {
+            let err = flash_all(&image, &[free.clone(), target]).unwrap_err();
+            assert!(format!("{err:#}").contains("the xbl partition, which this recovery does not write"), "{err:#}");
+        }
+        assert!(std::fs::read(&held).unwrap().iter().all(|&b| b == 0xaa), "not a byte of it written");
+        assert!(std::fs::read(&free).unwrap().iter().all(|&b| b == 0xaa), "nor of the other, written together with it");
+        flash_all(&image, &[by_name.join("dtbo")]).unwrap();
+        assert_eq!(&std::fs::read(&free).unwrap()[..4096], &image[..], "one not held is written");
     }
 
     #[test]

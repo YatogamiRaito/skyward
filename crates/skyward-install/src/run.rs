@@ -545,6 +545,7 @@ fn installed_boot_set() -> Result<()> {
 /// Move off the installed system before the first write, where nothing has
 /// yet: rescue may install one package after another.
 fn detach_once(ctx: &mut Context) -> Result<()> {
+    skyward_block::guard::writes_allowed("installing")?;
     match ctx.detach.take() {
         Some(detach) => detach().context("move off the installed system"),
         None => Ok(()),
@@ -940,18 +941,40 @@ fn run_script(ctx: &mut Context, size: u64) -> Result<Done> {
             Ok(other) => bail!("a script waiting to be agreed to was told {other:?}"),
         }
     }
-    let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+    // A phone without A/B slots has one recovery partition, which the
+    // script does not write over for a second slot, no second system, and
+    // a script that maps the partitions in super itself, as Android's own
+    // updater does with update_dynamic_partitions and map_partition: they
+    // are left unmapped for it.
+    let slot = skyward_vab::current_slot()?;
     extract_script()?;
     shell_at_sbin()?;
-    let kept = hold(ctx, slot)?;
-    installed_boot_set()?;
+    let kept = match slot {
+        Some(slot) => hold(ctx, slot)?,
+        None => None,
+    };
+    if slot.is_some() {
+        installed_boot_set()?;
+    }
+    // A phone without A/B slots keeps what its scripts save in its cache
+    // partition, as a kernel update keeps the kernel it replaces: the
+    // partition is mounted writable first, while the phone's table still
+    // shows, and only where writing is allowed at all.
+    if slot.is_none() {
+        skyward_block::guard::writes_allowed("installing")?;
+        cache_writable().context("mount the cache partition writable for the script")?;
+    }
     detach_once(ctx)?;
     // While an update is in flight, the slot's partitions in super are its
     // and stay unmapped.
-    let mapped = match skyward_vab::snapshot_state()? {
-        SnapshotState::None => skyward_vab::map_slot(slot)?,
-        state => {
+    let mapped = match (slot, slot.map(|_| skyward_vab::snapshot_state()).transpose()?) {
+        (Some(slot), Some(SnapshotState::None)) => skyward_vab::map_slot(slot)?,
+        (Some(_), Some(state)) => {
             let _ = kmsg(&format!("install: the slot's partitions stay unmapped while an update is in flight ({state:?})"));
+            SlotMaps::default()
+        }
+        _ => {
+            let _ = kmsg("install: no A/B slots, so the script maps the partitions in super itself");
             SlotMaps::default()
         }
     };
@@ -988,6 +1011,31 @@ fn verify_signature(ctx: &Context, size: u64) -> Result<Verdict> {
     let _ = kmsg(&format!("install: the zip's signature: {verdict:?}"));
     Ok(verdict)
 }
+
+/// Have the phone's cache partition mounted writable at /cache, where its
+/// table names one: mounted as the table says, or a read-only mount of it
+/// made writable. A phone with none is left as it is.
+fn cache_writable() -> Result<()> {
+    use skyward_block::{fstab, mount};
+    let Some(entry) = fstab::read(CACHE_POINT)?.into_iter().next() else {
+        let _ = kmsg("install: the phone's table names no cache partition");
+        return Ok(());
+    };
+    let at = Path::new(CACHE_POINT);
+    let device = PathBuf::from(fstab::device(&entry)?);
+    skyward_block::guard::check(&device)?;
+    if mount::is_mount_point(at)? {
+        mount::remount_writable(at, true)?;
+    } else {
+        fs::create_dir_all(at).with_context(|| format!("make {}", at.display()))?;
+        mount::mount(&device, at, &entry.filesystem, &entry.options)?;
+    }
+    let _ = kmsg(&format!("install: {} mounted writable on {CACHE_POINT} for the script", device.display()));
+    Ok(())
+}
+
+/// Where a phone's cache partition is mounted.
+const CACHE_POINT: &str = "/cache";
 
 /// Put the zip's install script where it runs from, for anyone to run.
 fn extract_script() -> Result<()> {

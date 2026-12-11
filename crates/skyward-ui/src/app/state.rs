@@ -11,6 +11,12 @@ pub struct State {
     /// The language was chosen on the language page, now or at an earlier
     /// start, where otherwise it is the one the system names.
     pub language_chosen: bool,
+    /// The languages the pages may speak: those the interface typeface
+    /// draws, each of them unless told otherwise.
+    pub languages: Vec<Lang>,
+    /// The phone's bootloader's own mode is Samsung's Download mode: the
+    /// reboot page names it in the bootloader's place and leaves out EDL.
+    pub download_mode: bool,
     pub dark: bool,
     pub brightness: f32,
     /// How long the screen stays on with nothing touched, by its place in
@@ -200,6 +206,8 @@ impl Default for State {
         State {
             lang: Lang::Hans,
             language_chosen: false,
+            languages: Lang::ALL.to_vec(),
+            download_mode: false,
             dark: false,
             brightness: SLIDER_START,
             // Two minutes.

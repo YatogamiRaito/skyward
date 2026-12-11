@@ -460,13 +460,15 @@ fn online(dir: &Path) -> Result<bool> {
 }
 
 /// What a power supply's `online` file says, as reading it went. A supply
-/// without one has no say, and one whose driver cannot tell yet, as
-/// Qualcomm's USB-C connector cannot early in a boot, answers "try again":
-/// either is taken as offline, and the next reading asks again.
+/// without one has no say; one whose driver cannot tell yet, as Qualcomm's
+/// USB-C connector cannot early in a boot, answers "try again"; and one
+/// whose driver keeps the file but answers none, as the fuel gauge of
+/// Samsung's MAX77705 does, answers "invalid argument". Each is taken as
+/// offline, and the next reading asks again.
 fn said_online(read: std::io::Result<String>) -> std::io::Result<bool> {
     match read {
         Ok(s) => Ok(s.trim() == "1"),
-        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::WouldBlock) => Ok(false),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::WouldBlock | ErrorKind::InvalidInput) => Ok(false),
         Err(e) => Err(e),
     }
 }
@@ -576,6 +578,7 @@ mod tests {
         assert!(!said_online(Ok("0\n".into())).unwrap());
         assert!(!said_online(Err(Error::from(ErrorKind::WouldBlock))).unwrap(), "Qualcomm's USB-C connector early in a boot");
         assert!(!said_online(Err(Error::from(ErrorKind::NotFound))).unwrap(), "a supply without the file");
+        assert!(!said_online(Err(Error::from_raw_os_error(libc::EINVAL))).unwrap(), "Samsung's MAX77705 fuel gauge, Galaxy S20 FE");
         assert!(said_online(Err(Error::from(ErrorKind::PermissionDenied))).is_err(), "anything else is an error");
     }
 }

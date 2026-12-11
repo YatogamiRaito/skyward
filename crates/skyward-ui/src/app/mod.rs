@@ -1632,7 +1632,25 @@ impl App {
         {
             self.state.lang = lang;
         }
+        self.keep_to_languages();
         self.refresh();
+    }
+
+    /// Speak only `languages`, the ones the interface typeface draws, so no
+    /// page shows a character it cannot: one the pages speak that is not
+    /// among them gives way to English, as one chosen at an earlier start
+    /// does, which is then no longer taken for chosen.
+    pub fn speak_only(&mut self, languages: Vec<Lang>) {
+        self.state.languages = languages;
+        self.keep_to_languages();
+        self.refresh();
+    }
+
+    fn keep_to_languages(&mut self) {
+        if !self.state.languages.contains(&self.state.lang) {
+            self.state.lang = Lang::En;
+            self.state.language_chosen = false;
+        }
     }
 
     /// The page's readings changed (battery, storage): render it again.

@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 
 mod avb;
 mod described;
+mod sepolicy;
 
-use skyward_bootimg::{BootImage, Ramdisk};
+use skyward_bootimg::{BootImage, Compression, Ramdisk};
 
 /// Builds Skyward recovery images from a device's own stock images.
 #[derive(Parser)]
@@ -19,6 +20,8 @@ struct Cli {
     cmd: Cmd,
 }
 
+// Made once from the command line: the size of its largest variant costs nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Cmd {
     /// Print an image's header and the files in its ramdisk.
@@ -62,12 +65,38 @@ enum Cmd {
         /// The UI typeface.
         #[arg(long)]
         font: PathBuf,
+        /// The UI typeface's licence, where its terms ask that it go
+        /// with the font, as the SIL Open Font License's do.
+        #[arg(long)]
+        font_license: Option<PathBuf>,
         /// The terminal's monospaced typeface.
         #[arg(long)]
         mono: PathBuf,
         /// The monospaced typeface's licence, which goes with it.
         #[arg(long)]
         mono_license: PathBuf,
+        /// A kernel in place of the stock recovery's, such as the device's
+        /// own build, which may read filesystems the stock one does not.
+        #[arg(long)]
+        kernel: Option<PathBuf>,
+        /// The device tree in place of the stock recovery's, for a header
+        /// version 2 image, built with `--kernel`.
+        #[arg(long)]
+        dtb: Option<PathBuf>,
+        /// The device tree overlays the recovery boots with, in place of the
+        /// stock recovery's, for a header version 1 or 2 image: a DTBO
+        /// table, as the system's dtbo partition holds one.
+        #[arg(long)]
+        recovery_dtbo: Option<PathBuf>,
+        /// The recovery's own mount table, in place of the stock one, for a
+        /// device whose stock table is out of step with its system, such as
+        /// devices/r8q.recovery.fstab.
+        #[arg(long)]
+        recovery_fstab: Option<PathBuf>,
+        /// Start the recovery in read-only mode: every partition but misc
+        /// held, and nothing that writes started, to bring a port up.
+        #[arg(long)]
+        read_only: bool,
         #[arg(long)]
         out: PathBuf,
     },
@@ -117,7 +146,7 @@ fn main() -> Result<()> {
         }
         Cmd::Repack { image, out } => {
             let mut img = BootImage::read(&image)?;
-            img.ramdisk = Ramdisk::decode(&img.ramdisk)?.encode()?;
+            img.ramdisk = Ramdisk::decode(&img.ramdisk)?.encode_as(Compression::of(&img.ramdisk))?;
             write(&out, &img, &img.to_bytes()?)
         }
         Cmd::Boot { kernel, ramdisk, out } => {
@@ -125,17 +154,48 @@ fn main() -> Result<()> {
             img.kernel = BootImage::read(&kernel)?.kernel;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, out } => {
+        Cmd::Recovery { stock, binary, system_init, config, font, font_license, mono, mono_license, kernel, dtb, recovery_dtbo, recovery_fstab, read_only, out } => {
             let size = partition_size(&stock)?;
             let mut img = BootImage::read(&stock)?;
+            let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
+            if let Some(path) = &kernel {
+                img.kernel = read(path)?;
+            }
+            if let Some(path) = &dtb {
+                anyhow::ensure!(img.header_version() == 2, "only a header version 2 image carries a DTB, and {} has version {}", stock.display(), img.header_version());
+                img.dtb = read(path)?;
+            }
+            if let Some(path) = &recovery_dtbo {
+                anyhow::ensure!(matches!(img.header_version(), 1 | 2), "only a header version 1 or 2 image carries a recovery DTBO");
+                let table = read(path)?;
+                // A DTBO table opens with its magic and says how long it is;
+                // the partition image it came from may be padded after it.
+                anyhow::ensure!(table.len() >= 8 && table[..4] == [0xd7, 0xb7, 0xab, 0x1e], "{} is not a DTBO table", path.display());
+                let total = u32::from_be_bytes(table[4..8].try_into().expect("four bytes")) as usize;
+                anyhow::ensure!(total <= table.len(), "{} says it is {total} bytes and holds {}", path.display(), table.len());
+                img.recovery_dtbo = table[..total].to_vec();
+            }
+            // The ramdisk is packed again as the stock one is, which the
+            // phone's own kernel is known to unpack.
+            let compression = Compression::of(&img.ramdisk);
             let mut rd = Ramdisk::decode(&img.ramdisk)?;
             // A stock recovery ramdisk has no third-party tree; refuse to build
             // on top of another custom recovery.
             if let Some(e) = rd.entries.iter().find(|e| e.name == "FFiles" || e.name.starts_with("twres")) {
                 anyhow::bail!("{} holds {}, which is not a stock recovery", stock.display(), e.name);
             }
-            let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
-            skyward_config::DeviceConfig::load(&config)?;
+            let device = skyward_config::DeviceConfig::load(&config)?;
+            // A stock policy that keeps the recovery's own domain from what
+            // Skyward does has that domain made permissive, and only that.
+            if !device.selinux.permissive.is_empty() {
+                let policy = &rd.find(paths::SEPOLICY).with_context(|| format!("{} is not in the ramdisk", paths::SEPOLICY))?.data;
+                let patched = sepolicy::permissive(policy, &device.selinux.permissive).context("make the recovery's domains permissive")?;
+                for domain in &device.selinux.permissive {
+                    anyhow::ensure!(sepolicy::is_permissive(&patched, domain)?, "{domain} is not permissive in the policy written");
+                }
+                rd.replace(paths::SEPOLICY, patched)?;
+                println!("permissive in {}: {}", paths::SEPOLICY, device.selinux.permissive.join(", "));
+            }
             rd.replace(paths::RECOVERY, read(&binary)?)?;
             // Install scripts look for the commands a stock recovery lacks
             // among its programs, and its unzip there too, a link to ziptool
@@ -147,6 +207,15 @@ fn main() -> Result<()> {
             rd.add(paths::SYSTEM_INIT, 0o755, read(&system_init)?)?;
             rd.add(paths::CONFIG, 0o644, read(&config)?)?;
             rd.add(paths::FONT, 0o644, read(&font)?)?;
+            if let Some(table) = &recovery_fstab {
+                rd.replace(paths::RECOVERY_FSTAB, read(table)?)?;
+            }
+            if read_only {
+                rd.add(paths::READ_ONLY, 0o644, b"This recovery starts in read-only mode: it holds every partition but misc, and starts nothing that writes.\n".to_vec())?;
+            }
+            if let Some(license) = &font_license {
+                rd.add(paths::FONT_LICENSE, 0o644, read(license)?)?;
+            }
             rd.add(paths::MONO, 0o644, read(&mono)?)?;
             rd.add(paths::MONO_LICENSE, 0o644, read(&mono_license)?)?;
             // A stock ramdisk may run logd without any scheduling profiles,
@@ -168,7 +237,7 @@ fn main() -> Result<()> {
             let mut props = without(stock_props, &BUILD_VERSION);
             props.extend_from_slice(b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n");
             rd.replace(paths::PROP_DEFAULT, props)?;
-            img.ramdisk = rd.encode()?;
+            img.ramdisk = rd.encode_as(compression)?;
             let bytes = img.to_bytes()?;
             // The bootloader holds the rollback index of each partition
             // against the one stored on the phone: the stock recovery set
@@ -288,14 +357,21 @@ fn write(out: &Path, img: &BootImage, bytes: &[u8]) -> Result<()> {
 
 fn list(image: &Path) -> Result<()> {
     let img = BootImage::read(image)?;
-    let h = &img.header;
     println!(
         "header v{}  kernel {} bytes  ramdisk {} bytes  {:?}",
-        h.header_version(),
+        img.header_version(),
         img.kernel.len(),
         img.ramdisk.len(),
-        h.osversionpatch
+        img.os_version_patch()
     );
+    if img.header_version() < 3 {
+        println!(
+            "second {} bytes  recovery DTBO {} bytes  DTB {} bytes",
+            img.second.len(),
+            img.recovery_dtbo.len(),
+            img.dtb.len()
+        );
+    }
     if img.ramdisk.is_empty() {
         return Ok(());
     }

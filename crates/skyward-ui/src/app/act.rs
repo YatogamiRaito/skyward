@@ -261,10 +261,13 @@ impl App {
                 self.state.follow_system_zone = false;
                 self.refresh();
             }
+            // The language page lists only the languages the typeface draws.
             Action::Language(l) => {
-                self.state.lang = l;
-                self.state.language_chosen = true;
-                self.refresh();
+                if self.state.languages.contains(&l) {
+                    self.state.lang = l;
+                    self.state.language_chosen = true;
+                    self.refresh();
+                }
             }
             Action::BackupPart(k) => {
                 self.state.backup[k].toggle();
