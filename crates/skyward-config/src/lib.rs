@@ -20,6 +20,8 @@ pub mod ramdisk {
     /// The recovery's own mount table, which init and install scripts read
     /// (as /etc/recovery.fstab, /etc linking to /system/etc).
     pub const RECOVERY_FSTAB: &str = "system/etc/recovery.fstab";
+    /// The reboot command adbd and the shell run.
+    pub const REBOOT: &str = "system/bin/reboot";
     /// The SELinux policy init loads in recovery mode.
     pub const SEPOLICY: &str = "sepolicy";
     /// The terminal's monospaced typeface.
@@ -330,6 +332,13 @@ pub struct Device {
     /// bootloader's place and leaves out EDL, which Samsung keeps closed.
     #[serde(default)]
     pub download_mode: bool,
+    /// Whether the recovery's `reboot` command is Skyward's, which with no
+    /// target starts the system with no reason. A Samsung kernel takes no
+    /// reason as a normal start and clears the one that keeps the phone
+    /// coming back to the recovery; the stock `reboot` says `shell`, which
+    /// it leaves standing. A target given goes through as it is.
+    #[serde(default)]
+    pub reboot_command: bool,
     /// SoC marketing name shown on the About page.
     #[serde(default)]
     pub soc: Option<Names>,

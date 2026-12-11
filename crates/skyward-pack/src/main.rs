@@ -204,6 +204,11 @@ fn main() -> Result<()> {
             for command in paths::COMMANDS {
                 rd.link(command, recovery)?;
             }
+            if device.device.reboot_command {
+                // The stock command is a program of its own; the link takes its place.
+                rd.entries.retain(|e| e.name != paths::REBOOT);
+                rd.link(paths::REBOOT, recovery)?;
+            }
             rd.add(paths::SYSTEM_INIT, 0o755, read(&system_init)?)?;
             rd.add(paths::CONFIG, 0o644, read(&config)?)?;
             rd.add(paths::FONT, 0o644, read(&font)?)?;

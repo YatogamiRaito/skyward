@@ -364,7 +364,7 @@ mod tests {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
         let cfg = skyward_config::DeviceConfig::load(manifest.join("../../devices/r8q.toml")).unwrap();
         let held = &cfg.partitions.protected;
-        for name in ["xbl", "abl", "tz", "efs", "sec_efs", "persist", "modemst1", "modemst2", "fsg", "sda", "sdd"] {
+        for name in ["xbl", "abl", "tz", "efs", "sec_efs", "persist", "modemst1", "modemst2", "fsg", "sda", "sdd", "vbmeta_samsung"] {
             assert!(held.iter().any(|h| h == name), "{name} is held");
         }
         // What its ROM zip writes (super through its logical partitions,

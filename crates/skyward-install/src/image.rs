@@ -37,7 +37,7 @@ const F2FS_MAGIC: (usize, &[u8]) = (1024, &[0x10, 0x20, 0xf5, 0xf2]);
 const EXT4_MAGIC: (usize, &[u8]) = (1080, &[0x53, 0xef]);
 
 /// The partition that holds the logical ones.
-const SUPER: &str = "super";
+pub const SUPER: &str = "super";
 
 /// How a ramdisk is packed, by its first bytes: LZ4 in the legacy framing
 /// Android uses or the standard one, gzip, or a bare newc archive.
@@ -418,7 +418,8 @@ pub fn device(dir: &Path, name: &str, slot: Slot) -> PathBuf {
 pub enum Place {
     /// One of a pair, a partition in each slot.
     Slotted,
-    /// A partition the phone has once: super.
+    /// A partition the phone has once: super, or on a phone without A/B
+    /// slots one of [`WITHOUT_SLOTS`].
     Single,
     /// A logical partition in super, of the slot the phone runs from.
     Logical,
@@ -489,6 +490,35 @@ pub fn targets(kind: ImageKind, named: Option<&str>, dir: &Path, logical: &[Stri
                 found.extend(rest.map(|name| Target { name: name.clone(), place: Place::Logical }));
             }
         }
+    }
+    Ok(found)
+}
+
+/// The partitions an image may go to on a phone without A/B slots: those a
+/// kernel or a recovery is written to, and nothing else, whatever the
+/// image's file is named.
+pub const WITHOUT_SLOTS: [&str; 3] = ["boot", "dtbo", "recovery"];
+
+/// Where an image of `kind`, its file `named` so, can go on a phone without
+/// A/B slots whose partitions `dir` holds: the partitions of
+/// [`WITHOUT_SLOTS`] the phone has that such an image is, the one it is
+/// named for first.
+pub fn targets_without_slots(kind: ImageKind, named: Option<&str>, dir: &Path) -> Result<Vec<Target>> {
+    let fits: Vec<&str> = match kind {
+        ImageKind::Boot { .. } | ImageKind::Dtbo => kind.partitions().to_vec(),
+        // An image the phone cannot tell goes only where its name says.
+        ImageKind::Filesystem(_) | ImageKind::Other => named.into_iter().collect(),
+        ImageKind::VendorBoot | ImageKind::Vbmeta | ImageKind::Super => Vec::new(),
+    };
+    let mut found = Vec::new();
+    for name in fits.into_iter().filter(|name| WITHOUT_SLOTS.contains(name)) {
+        let path = dir.join(name);
+        if path.try_exists().with_context(|| format!("look for {}", path.display()))? {
+            found.push(Target { name: name.to_string(), place: Place::Single });
+        }
+    }
+    if let Some(first) = named.and_then(|named| found.iter().position(|t| t.name == named)) {
+        found[..=first].rotate_right(1);
     }
     Ok(found)
 }
@@ -892,6 +922,30 @@ mod tests {
 
     fn names(targets: &[Target]) -> Vec<(&str, Place)> {
         targets.iter().map(|t| (t.name.as_str(), t.place)).collect()
+    }
+
+    /// The Galaxy S20 FE: no slots, and an image goes only to boot, dtbo or
+    /// recovery, whatever its file is named.
+    #[test]
+    fn a_phone_without_slots_takes_an_image_only_into_boot_dtbo_or_recovery() {
+        let dir = phone(&["boot", "dtbo", "recovery", "vbmeta", "efs", "xbl", "super", "modem"]);
+        let kernel = ImageKind::Boot { kernel: true, ramdisk: Ramdisk::Generic };
+        assert_eq!(names(&targets_without_slots(kernel, None, dir.path()).unwrap()), [("boot", Place::Single)]);
+        let both = ImageKind::Boot { kernel: true, ramdisk: Ramdisk::Recovery };
+        assert_eq!(names(&targets_without_slots(both, Some("boot"), dir.path()).unwrap()), [("boot", Place::Single), ("recovery", Place::Single)], "the one it is named for first");
+        assert_eq!(names(&targets_without_slots(ImageKind::Dtbo, None, dir.path()).unwrap()), [("dtbo", Place::Single)]);
+        for (kind, named) in [
+            (ImageKind::Vbmeta, None),
+            (ImageKind::Super, Some("super")),
+            (ImageKind::Other, Some("efs")),
+            (ImageKind::Other, Some("xbl")),
+            (ImageKind::Other, Some("modem")),
+            (ImageKind::Other, None),
+        ] {
+            assert!(targets_without_slots(kind, named, dir.path()).unwrap().is_empty(), "{kind:?} named {named:?}");
+        }
+        let no_dtbo = phone(&["boot"]);
+        assert!(targets_without_slots(ImageKind::Dtbo, None, no_dtbo.path()).unwrap().is_empty(), "a partition the phone has not");
     }
 
     #[test]

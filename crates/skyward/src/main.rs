@@ -19,6 +19,9 @@ mod haptics;
 mod input;
 #[cfg(target_os = "android")]
 mod keys;
+// Read by the home page's way back from a kernel update, which is wired next.
+#[allow(dead_code)]
+mod kupdate;
 #[cfg(target_os = "android")]
 mod merge;
 #[cfg(target_os = "android")]

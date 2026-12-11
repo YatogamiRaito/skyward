@@ -6,14 +6,15 @@
 //! reads the phone's properties and sets them; and unzip, as the stock
 //! recovery's own but pouring out what `-p` takes as it reads it. The
 //! ramdisk links each to the recovery service binary, which runs the one it
-//! is started as. Unlike a copy of a command a script brings along, built
-//! against libraries each phone's recovery carries in a version of its
-//! own, these need none of them.
+//! is started as; and, on a phone that asks for it, reboot. Unlike a copy
+//! of a command a script brings along, built against libraries each phone's
+//! recovery carries in a version of its own, these need none of them.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 
 mod avbctl;
+mod reboot;
 mod resetprop;
 mod sevenzip;
 mod unzip;
@@ -38,6 +39,7 @@ fn command(name: &OsStr) -> Option<Command> {
     match name.to_str()? {
         "7za" => Some(sevenzip::run),
         "avbctl" => Some(avbctl::run),
+        "reboot" => Some(reboot::run),
         "resetprop" => Some(resetprop::run),
         "unzip" => Some(unzip::run),
         "zstd" => Some(zstandard::run),

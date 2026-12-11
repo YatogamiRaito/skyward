@@ -17,6 +17,12 @@ ab = false
 # Samsung: the bootloader's own mode is Download mode (`reboot,download`, the kernel's sec_debug table);
 # the reboot page offers it in the bootloader's place and leaves out EDL.
 download_mode = true
+# measured (A2, 2026-12-11): `adb reboot` in recovery ran /system/bin/reboot, which said `reboot,shell`;
+# Samsung's kernel leaves the recovery restart reason standing for a reason it does not know, and the
+# phone came back to the recovery. Skyward's `reboot` gives no reason for no target, as its own
+# "System" does. The kernel's other protections (a crash in recovery, the kupdate panic net) are
+# untouched: neither goes through a userspace reboot.
+reboot_command = true
 soc = { hans = "高通骁龙 865", hant = "高通驍龍 865", en = "Qualcomm Snapdragon 865" }
 # measured: G780GXXSHEYJ1. ro.build.* is spoofed as S911B, so the vendor version is shown.
 os_version_prop = "ro.vendor.build.version.incremental"
@@ -62,6 +68,8 @@ protected = [
     "efs", "sec_efs", "persist", "modemst1", "modemst2", "fsg", "fsc",
     "mdm1m9kefs1", "mdm1m9kefs2", "mdm1m9kefs3", "mdm1m9kefsc",
     "param", "steady", "keydata", "keyrefuge", "keystore", "ssd",
+    # Samsung's own verified boot data, which no ROM or kernel zip of this phone writes.
+    "vbmeta_samsung",
 ]
 
 # measured: all present under /dev/block/by-name. mdm1m9kefs1/2/3/c exist as well; whether they
