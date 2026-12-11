@@ -48,6 +48,9 @@ pub mod ramdisk {
     pub const TASK_PROFILES: &str = "system/etc/task_profiles.json";
     /// The init rules that set up file transfer's USB function.
     pub const MTP_RC: &str = "system/etc/init/skyward-mtp.rc";
+    /// The init rules a device's configuration asks for, such as services
+    /// to stop.
+    pub const DEVICE_RC: &str = "system/etc/init/skyward-device.rc";
 
     /// Whether the running root is Skyward's recovery ramdisk.
     pub fn in_recovery() -> bool {
@@ -106,6 +109,11 @@ pub struct DeviceConfig {
     /// What the packer changes in the stock recovery's SELinux policy.
     #[serde(default)]
     pub selinux: Selinux,
+    /// Services of the stock recovery's init the recovery stops as it
+    /// starts, such as one that fails and is started again and again.
+    /// None unless named.
+    #[serde(default)]
+    pub stopped: Vec<String>,
 }
 
 /// SELinux in the recovery, as the packer leaves its policy.

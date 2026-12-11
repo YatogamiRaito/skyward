@@ -594,6 +594,9 @@ filesystems = "Sistemas de archivos"
 [home]
 tap_to_see_why = "Toca para ver el motivo"
 no_second_system = "Sin segundo sistema"
+kernel_failed = "El nuevo kernel no arrancó"
+kernel_unconfirmed = "Actualización del kernel aún sin confirmar"
+kernel_restore = "Toca para restaurar el kernel anterior"
 
 [skyward_update]
 updating = "Actualizando"

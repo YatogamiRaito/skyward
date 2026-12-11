@@ -45,3 +45,4 @@ skyward-programs = { path = "../skyward-programs" }
 skyward-systems = { path = "../skyward-systems" }
 skyward-net = { path = "../skyward-net" }
 ureq = { version = "=3.5.0", default-features = false }
+sha2 = "0.10.9"

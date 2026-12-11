@@ -229,6 +229,9 @@ fn main() -> Result<()> {
                 rd.add(paths::TASK_PROFILES, 0o644, TASK_PROFILES.to_vec())?;
             }
             rd.add(paths::MTP_RC, 0o644, MTP_RC.to_vec())?;
+            if !device.stopped.is_empty() {
+                rd.add(paths::DEVICE_RC, 0o644, device_rc(&device.stopped)?.into_bytes())?;
+            }
             // On an unlocked device adbd keeps root when ro.secure is 0 and
             // lets any computer in without authorization when ro.adb.secure is
             // 0; init lets a later line of a property file override an earlier
@@ -335,6 +338,22 @@ const TASK_PROFILES: &[u8] = include_bytes!("task_profiles.json");
 /// stock recovery does not offer.
 const MTP_RC: &[u8] = include_bytes!("mtp.rc");
 
+/// The init rules that stop the services of the stock recovery `stopped`
+/// names once init has started them, on `boot`: a stopped service is not
+/// started again when it ends. The files under /system/etc/init are read
+/// after init.rc, so these come after its own `start`.
+fn device_rc(stopped: &[String]) -> Result<String> {
+    let mut rc = String::from("# Services of the stock recovery this device's configuration stops.\non boot\n");
+    for name in stopped {
+        anyhow::ensure!(
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-.@".contains(c)),
+            "{name:?} is not the name of an init service"
+        );
+        rc.push_str(&format!("    stop {name}\n"));
+    }
+    Ok(rc)
+}
+
 /// A property file without the lines that set any of `names`.
 fn without(props: &[u8], names: &[&str]) -> Vec<u8> {
     let mut out = Vec::with_capacity(props.len());
@@ -391,6 +410,13 @@ fn list(image: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn services_a_device_stops_are_stopped_on_boot_and_only_service_names_go_in() {
+        assert_eq!(device_rc(&["dsmsd".into()]).unwrap(), "# Services of the stock recovery this device's configuration stops.\non boot\n    stop dsmsd\n");
+        assert!(device_rc(&["dsmsd\n    exec /bin/sh".into()]).is_err());
+        assert!(device_rc(&[String::new()]).is_err());
+    }
 
     #[test]
     fn the_lines_that_set_a_name_are_the_only_ones_left_out() {

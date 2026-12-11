@@ -599,6 +599,9 @@ filesystems = "Systemy plików"
 [home]
 tap_to_see_why = "Kliknij, aby poznać powód"
 no_second_system = "Brak drugiego systemu"
+kernel_failed = "Nowe jądro się nie uruchomiło"
+kernel_unconfirmed = "Aktualizacja jądra jeszcze niepotwierdzona"
+kernel_restore = "Dotknij, aby przywrócić poprzednie jądro"
 
 [skyward_update]
 updating = "Aktualizowanie"

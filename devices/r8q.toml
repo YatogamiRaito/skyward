@@ -1,13 +1,17 @@
-# Galaxy S20 FE (Snapdragon), SM-G780G — DRAFT, not built and not tried on the phone yet.
+# Galaxy S20 FE (Snapdragon), SM-G780G. Tried on the phone: read-only bring-up, and a kernel update installed
+# (docs/r8q-port.md). Measurements below are from the phone.
 #
 # Sources:
 #   measured = read-only adb queries on the phone, 2026-12-09/10 (vendor G780GXXSHEYJ1,
 #              kernel 4.19.325-cip137 d4f3e5d1e72c)
 #   TeamWin  = TeamWin/android_device_samsung_r8q, android-12.1 (Apache-2.0)
 #
-# This device has no A/B slots but has super (dynamic partitions, single slot). Upstream Skyward
-# asks for an A/B slot when installing a zip (crates/skyward-install/src/run.rs, "not an A/B phone").
-# This file alone is not enough; the code changes in docs/r8q-port.md are needed.
+# This device has no A/B slots but has super (dynamic partitions, one metadata slot); the code that
+# handles that is described in docs/r8q-port.md.
+
+# measured (A1b, A2): Samsung's dsmsd (device security monitoring, which reports to Samsung) exits at once in the
+# recovery and init starts it again every 5 s. Nothing in the recovery needs it.
+stopped = ["dsmsd"]
 
 [device]
 codename = "r8q"

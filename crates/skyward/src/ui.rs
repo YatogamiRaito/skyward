@@ -188,13 +188,59 @@ fn normal_max_of_panel(max: u32) -> Result<u32> {
     Ok((f64::from(max) * f64::from(normal) / f64::from(full)).round() as u32)
 }
 
+/// The kernel update this phone can take back, on a phone without A/B slots
+/// whose kernel update keeps the kernel it replaced in its cache partition,
+/// as the Galaxy S20 FE's does; see [`crate::kupdate`]. The cache partition
+/// is mounted read-only where it is not mounted, and stays so for the image
+/// install to read the backup from. A reason it cannot be told goes to the
+/// kernel log, and there is none to offer.
+fn kernel_way_back() -> Option<skyward_ui::app::KernelWayBack> {
+    use crate::kupdate;
+    let found = (|| -> Result<Option<skyward_ui::app::KernelWayBack>> {
+        let cache = Path::new("/cache");
+        if !mount::is_mount_point(cache)? {
+            let Some(entry) = wipe::cache()? else { return Ok(None) };
+            fs::create_dir_all(cache).with_context(|| format!("make {}", cache.display()))?;
+            mount::mount_ro(Path::new(&fstab::device(&entry)?), cache)?;
+        }
+        let boot = sha256_of(&Path::new(skyward_block::BY_NAME).join("boot"))?;
+        let Some(way) = kupdate::way_back(cache, &boot, sha256_of)? else { return Ok(None) };
+        let panicked = kupdate::last_start_panicked(&fs::read("/proc/last_kmsg").unwrap_or_default());
+        skyward_sys::kmsg(&format!(
+            "the kernel update to {} can be taken back{}",
+            way.release,
+            if panicked { ", and its last start ended in the kernel's panic net" } else { "" }
+        ))?;
+        let path = cache.join("kupdate").join(kupdate::BACKUP).display().to_string();
+        Ok(Some(skyward_ui::app::KernelWayBack { panicked, path, size: way.size }))
+    })();
+    found.unwrap_or_else(|e| {
+        let _ = skyward_sys::kmsg(&format!("whether a kernel update can be taken back is not known: {e:#}"));
+        None
+    })
+}
+
+/// The SHA-256 of what the file or partition at `path` holds, in hex.
+fn sha256_of(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let (mut sha, mut chunk) = (Sha256::new(), vec![0u8; 1 << 20]);
+    loop {
+        match file.read(&mut chunk).with_context(|| format!("read {}", path.display()))? {
+            0 => return Ok(hex::encode(sha.finalize())),
+            n => sha.update(&chunk[..n]),
+        }
+    }
+}
+
 /// What a page that works on the partitions of a slot says on a phone
 /// without A/B slots, whose partitions in super are not mapped yet: the
 /// recovery carries on.
 const NOT_AB: &str = "This phone has no A/B slots: its partitions in super are not mapped yet";
 
 /// What the install page says of an image on a phone without A/B slots.
-const NOT_AB_IMAGES: &str = "This phone has no A/B slots: writing an image to one of its partitions is not supported yet";
+const NOT_AB_IMAGES: &str = "This phone has no A/B slots: an image goes only to boot, dtbo or recovery";
 
 /// Leave recovery for the chosen target: on a phone whose bootloader's own
 /// mode is Samsung's Download mode, the bootloader is that, and EDL, which
@@ -1379,6 +1425,10 @@ impl<'a> Pages<'a> {
         if info.slot.is_some() {
             app.set_boot_slots(read_slots());
         }
+        // And, on a phone without slots, of a kernel update to take back.
+        if !cfg.device.ab {
+            app.set_kernel_way_back(kernel_way_back());
+        }
         app.set_asked(asked(&request));
         let screen = Canvas::new(w, h);
         // A page sliding over another draws on three screens' worth of canvas
@@ -1962,6 +2012,10 @@ impl Pages<'_> {
                 self.systems_worker.as_mut().context("a second system went in on a phone that cannot hold one")?.send(systems::Task::Read);
             }
             eprintln!("install {ev:?}");
+            // A kernel put back, or another written, changes what can be taken back.
+            if finished && !self.cfg.device.ab {
+                self.app.set_kernel_way_back(kernel_way_back());
+            }
             match &ev {
                 // Rescue's own erasing tells rescue how it went once it
                 // ends; file transfer that will not let internal
@@ -2611,9 +2665,12 @@ impl Pages<'_> {
             }
             // Writing an image to a partition of a phone without A/B slots is
             // not done yet: the install is called off, and the page says why.
-            Effect::Flash { partition, place, pick } => match skyward_vab::current_slot()? {
-                Some(slot) => self.installer.as_ref().context("no installer holds an image")?.flash(partition, pick.slots(place, slot)),
-                None => {
+            // A phone without A/B slots offers an image only partitions it
+            // has once, which take no slot.
+            Effect::Flash { partition, place, pick } => match (skyward_vab::current_slot()?, place) {
+                (Some(slot), _) => self.installer.as_ref().context("no installer holds an image")?.flash(partition, pick.slots(place, slot)),
+                (None, skyward_install::Place::Single) => self.installer.as_ref().context("no installer holds an image")?.flash(partition, Vec::new()),
+                (None, _) => {
                     self.app.report(NOT_AB_IMAGES, now);
                     self.cancel_install(now)?;
                 }

@@ -589,6 +589,9 @@ filesystems = "Hệ thống tệp"
 [home]
 tap_to_see_why = "Nhấn để xem lý do"
 no_second_system = "Chưa có hệ thống thứ hai"
+kernel_failed = "Kernel mới không khởi động được"
+kernel_unconfirmed = "Bản cập nhật kernel chưa được xác nhận"
+kernel_restore = "Chạm để khôi phục kernel trước khi cập nhật"
 
 [skyward_update]
 updating = "Đang cập nhật"

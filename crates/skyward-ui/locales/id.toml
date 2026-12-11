@@ -584,6 +584,9 @@ filesystems = "Sistem file"
 [home]
 tap_to_see_why = "Ketuk untuk lihat sebabnya"
 no_second_system = "Tidak ada sistem kedua"
+kernel_failed = "Kernel baru tidak berhasil dimulai"
+kernel_unconfirmed = "Pembaruan kernel belum dikonfirmasi"
+kernel_restore = "Ketuk untuk mengembalikan kernel sebelumnya"
 
 [skyward_update]
 updating = "Mengupdate"

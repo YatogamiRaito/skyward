@@ -191,6 +191,11 @@ impl App {
                 self.open(Screen::Rename);
             }
             Action::EditEntry => return vec![Effect::OpenText(self.entry_path())],
+            Action::RestoreKernel => {
+                if let Some(way) = self.state.kernel_way_back.clone() {
+                    return self.install_opened(way.path, way.size, now);
+                }
+            }
             Action::InstallEntry => {
                 let size = self.state.file.as_ref().expect("the file page shows an entry").size;
                 return self.install_opened(self.entry_path(), size, now);

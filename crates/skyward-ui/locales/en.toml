@@ -673,6 +673,11 @@ tap_to_see_why = "Tap to see why"
 no_second_system = "No second system"
 
 # What the settings page says beside its Skyward update entry.
+# A kernel update the recovery can take back, under the phone's name.
+kernel_failed = "The new kernel didn't start"
+kernel_unconfirmed = "Kernel update not confirmed yet"
+kernel_restore = "Tap to put back the kernel from before it"
+
 [skyward_update]
 updating = "Updating"
 updated = "Updated"

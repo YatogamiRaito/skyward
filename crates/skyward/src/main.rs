@@ -19,8 +19,8 @@ mod haptics;
 mod input;
 #[cfg(target_os = "android")]
 mod keys;
-// Read by the home page's way back from a kernel update, which is wired next.
-#[allow(dead_code)]
+// The recovery runs on Android; its tests run on a computer too.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod kupdate;
 #[cfg(target_os = "android")]
 mod merge;
@@ -922,7 +922,7 @@ fn recovery() -> Result<()> {
     run().inspect_err(|e| {
         let _ = skyward_sys::kmsg(&format!("recovery failed: {e:#}"));
         #[cfg(target_os = "android")]
-        if skyward_block::guard::current().read_only() {
+        if skyward_block::guard::current().read_only() && !kernel_update_panicked() {
             // A recovery brought up on a phone for the first time, in
             // read-only mode, starts the system rather than fail again and
             // again: init would start it anew every five seconds, and the
@@ -942,6 +942,14 @@ fn recovery() -> Result<()> {
     })
 }
 
+/// Whether the kernel's last start ended in the kernel update's panic net,
+/// which restarted into the recovery: the system is then not started on the
+/// recovery's own.
+#[cfg(target_os = "android")]
+fn kernel_update_panicked() -> bool {
+    kupdate::last_start_panicked(&std::fs::read("/proc/last_kmsg").unwrap_or_default())
+}
+
 /// How long a recovery in read-only mode that failed offers adb before it
 /// starts the system.
 #[cfg(target_os = "android")]
@@ -959,6 +967,11 @@ const READ_ONLY_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 6
 #[cfg(target_os = "android")]
 fn leave_read_only_mode_in_time() {
     if !skyward_block::guard::current().read_only() {
+        return;
+    }
+    // Starting the system would start the kernel that just failed again.
+    if kernel_update_panicked() {
+        let _ = skyward_sys::kmsg("read-only mode: the kernel update's last start panicked, so the recovery stays");
         return;
     }
     let _ = std::thread::Builder::new().name("read-only-timer".into()).spawn(|| {

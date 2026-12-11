@@ -229,8 +229,9 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
         None => i.codename.clone(),
     };
     // Under the phone's name the card holds only what asks for something to
-    // be done: a battery too low to install on, an update waiting to merge,
-    // and a restart into the slot the system does not run from now.
+    // be done: a battery too low to install on, a kernel update to take
+    // back, an update waiting to merge, and a restart into the slot the
+    // system does not run from now.
     let low = match i.battery.as_ref().and_then(skyward_install::battery_refusal) {
         Some(Refusal::Battery { level, charging }) => Some(fmt::battery_low(l, level, charging)),
         _ => None,
@@ -244,6 +245,16 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
     if let Some((title, note)) = &low {
         rows.push(Row::new(title).icon(RED, Icon::Battery).subtitle(note).trail(Trail::None));
         opens.push(None);
+    }
+    // A kernel update that can be taken back: the new kernel did not
+    // start, or has not been confirmed yet.
+    if let Some(way) = &cx.state.kernel_way_back {
+        let (title, colour) = match way.panicked {
+            true => (texts::home::KERNEL_FAILED, RED),
+            false => (texts::home::KERNEL_UNCONFIRMED, ORANGE),
+        };
+        rows.push(Row::new(l.pick(title)).icon(colour, Icon::Restore).subtitle(l.pick(texts::home::KERNEL_RESTORE)).trail(Trail::Arrow));
+        opens.push(Some(Action::RestoreKernel));
     }
     if let Some(note) = fmt::snapshot_note(l, &i.snapshot) {
         rows.push(Row::new(fmt::snapshot(l, &i.snapshot)).icon(ORANGE, Icon::Layers).subtitle(note).trail(Trail::Arrow));
