@@ -28,6 +28,8 @@ pub fn discard(device: &Path) -> Result<()> {
     // _IO(0x12, 125) and _IO(0x12, 119); each takes the start and length.
     const BLKSECDISCARD: libc::c_int = 0x127d;
     const BLKDISCARD: libc::c_int = 0x1277;
+    // The kernel's read-only mark does not hold a discard back.
+    crate::guard::check(device)?;
     let size = crate::size_bytes(device)?;
     let f = OpenOptions::new().write(true).open(device).with_context(|| format!("open {}", device.display()))?;
     let range = [0u64, size];
@@ -60,6 +62,7 @@ const BLOCK: u64 = 4096;
 /// case, as Android has a data partition made whose shared storage works
 /// so.
 pub fn make(device: &Path, filesystem: &str, extras: &[String], casefold: bool) -> Result<()> {
+    crate::guard::check(device)?;
     let (program, mut args) = command(device, filesystem, extras, casefold, page_size())?;
     args.push(tools::path(device)?);
     if let Some(length) = length(extras, || crate::size_bytes(device))? {

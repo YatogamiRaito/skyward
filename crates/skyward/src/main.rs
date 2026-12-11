@@ -19,6 +19,9 @@ mod haptics;
 mod input;
 #[cfg(target_os = "android")]
 mod keys;
+// The recovery runs on Android; its tests run on a computer too.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod kupdate;
 #[cfg(target_os = "android")]
 mod merge;
 #[cfg(target_os = "android")]
@@ -85,6 +88,17 @@ enum Cmd {
     Reboot { target: String },
     /// Print the bootloader control block in misc.
     Bcb,
+    /// Print what the partition guard holds: the partitions a device's
+    /// configuration protects as found on this phone, or in read-only mode
+    /// every one, and the names it finds no partition of. Marks nothing.
+    Guard {
+        /// Device configuration; the recovery's own where none is given.
+        #[arg(long, default_value = "/skyward/device.toml")]
+        config: PathBuf,
+        /// The guard of read-only mode instead.
+        #[arg(long)]
+        read_only: bool,
+    },
     /// Print the logical partition metadata in super.
     Lp {
         /// The super partition, or an image of its start.
@@ -225,10 +239,12 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
-    // init starts the recovery service by path with no arguments.
+    // init starts the recovery service by path with no arguments. Started
+    // by that name with arguments, as from a shell on the phone, it reads
+    // them as any other command line rather than start a second service.
     let started_as = std::env::args_os().next().unwrap_or_default();
     let name = Path::new(&started_as).file_name().unwrap_or_default();
-    if name == "recovery" {
+    if name == "recovery" && std::env::args_os().len() == 1 {
         return recovery();
     }
     // Install scripts run the commands linked to this binary by their names.
@@ -252,6 +268,24 @@ fn main() -> Result<()> {
         Cmd::Reboot { target } => {
             let p = Power::parse(&target).ok_or_else(|| anyhow!("unknown target {target:?}"))?;
             skyward_sys::power(p)
+        }
+        Cmd::Guard { config, read_only } => {
+            use skyward_block::guard::Guard;
+            let dir = std::path::Path::new(skyward_block::BY_NAME);
+            let guard = if read_only {
+                Guard::read_only_mode(dir)
+            } else {
+                Guard::new(dir, &DeviceConfig::load(&config)?.partitions.protected)
+            };
+            println!("read-only mode: {}", guard.read_only());
+            for (name, path) in guard.partitions() {
+                let at = skyward_block::devnum(path).map_or_else(|e| format!("{e:#}"), |(major, minor)| format!("{major}:{minor}"));
+                let marked = skyward_block::read_only(path).map_or_else(|e| format!("{e:#}"), |ro| if ro { "marked read-only".into() } else { "writable".into() });
+                println!("held {name:<16} {at:<8} {marked}");
+            }
+            println!("missing: {:?}", guard.missing());
+            println!("problems: {:?}", guard.problems());
+            Ok(())
         }
         Cmd::Bcb => {
             let b = bcb::read(&bcb::misc())?;
@@ -777,6 +811,12 @@ fn recovery() -> Result<()> {
         std::fs::set_permissions(skyward_sys::RUN, std::fs::Permissions::from_mode(0o755))
             .with_context(|| format!("open {} to the recovery's other users", skyward_sys::RUN))?;
         skyward_sys::keep_log(Path::new(skyward_sys::LOG))?;
+        // init starts adbd beside MTP only while sys.usb.config_disable is
+        // 0, which some stock recoveries, Samsung's among them, never set:
+        // there file transfer took adb off the port with it.
+        if skyward_sys::prop("sys.usb.config_disable").is_none() {
+            skyward_sys::set_prop("sys.usb.config_disable", "0")?;
+        }
         // A recovery that ended with a function of its own in the port took
         // the port with it; going through "none" takes that function off.
         if skyward_sys::prop("sys.usb.state").is_some_and(|s| s != "adb") {
@@ -815,6 +855,11 @@ fn recovery() -> Result<()> {
         {
             bcb::write(&misc, &message.with_retry(1))?;
         }
+        // Partitions the device holds unwritten are marked read-only before
+        // anything here mounts one: mounting persist for the clock would
+        // otherwise replay its journal, which writes it.
+        #[cfg(target_os = "android")]
+        ui::hold_partitions();
         // The kernel starts the clock from the RTC, days after 1970 on these
         // phones; the screen and the files written still work without the
         // real time, so a failure goes to the kernel log.
@@ -843,7 +888,25 @@ fn recovery() -> Result<()> {
             // erasing them, which may take super with them, and undoing
             // shared blocks, which writes to the slot's own.
             let mut programs = cfg.services.clone();
-            if !matches!(request.work, bcb::Work::Fastboot | bcb::Work::WipeAb { .. } | bcb::Work::UnshareBlocks) {
+            // A phone without A/B slots maps its partitions from super some
+            // other way, which is not done yet: the pages start without them
+            // and without what runs from them.
+            // A phone without A/B slots has its partitions in super mapped
+            // and mounted read-only from its one metadata slot; nothing runs
+            // from them yet.
+            if !cfg.device.ab {
+                match skyward_vab::mount_single() {
+                    Ok(mounts) => {
+                        for d in &mounts.damaged {
+                            skyward_sys::kmsg(&format!("super: {d}"))?;
+                        }
+                        for m in &mounts.partitions {
+                            skyward_sys::kmsg(&format!("mounted {} on {} ({})", m.partition, m.mount_point.display(), m.filesystem))?;
+                        }
+                    }
+                    Err(e) => skyward_sys::kmsg(&format!("partitions not mounted: {e:#}"))?,
+                }
+            } else if !matches!(request.work, bcb::Work::Fastboot | bcb::Work::WipeAb { .. } | bcb::Work::UnshareBlocks) {
                 programs.extend(prepare(&cfg, booted_slot()?)?);
             }
             let root = Path::new("/");
@@ -854,9 +917,68 @@ fn recovery() -> Result<()> {
             anyhow::bail!("the recovery service runs only on Android")
         }
     };
+    #[cfg(target_os = "android")]
+    leave_read_only_mode_in_time();
     run().inspect_err(|e| {
         let _ = skyward_sys::kmsg(&format!("recovery failed: {e:#}"));
+        #[cfg(target_os = "android")]
+        if skyward_block::guard::current().read_only() && !kernel_update_panicked() {
+            // A recovery brought up on a phone for the first time, in
+            // read-only mode, starts the system rather than fail again and
+            // again: init would start it anew every five seconds, and the
+            // phone, asked to start the recovery, would stay on its logo.
+            // It first offers adb for a while, so what went wrong can be
+            // read from a computer while the phone still holds it.
+            let usb = skyward_sys::usb::set("adb", std::time::Duration::from_secs(5));
+            let _ = skyward_sys::kmsg(&format!(
+                "read-only mode: the recovery failed; adb is offered ({}) for {} s, then the system starts",
+                usb.map_or_else(|e| format!("{e:#}"), |()| "up".into()),
+                FAILED_ADB_FOR.as_secs()
+            ));
+            std::thread::sleep(FAILED_ADB_FOR);
+            let _ = skyward_sys::power(Power::System);
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        }
     })
+}
+
+/// Whether the kernel's last start ended in the kernel update's panic net,
+/// which restarted into the recovery: the system is then not started on the
+/// recovery's own.
+#[cfg(target_os = "android")]
+fn kernel_update_panicked() -> bool {
+    kupdate::last_start_panicked(&std::fs::read("/proc/last_kmsg").unwrap_or_default())
+}
+
+/// How long a recovery in read-only mode that failed offers adb before it
+/// starts the system.
+#[cfg(target_os = "android")]
+const FAILED_ADB_FOR: std::time::Duration = std::time::Duration::from_secs(3 * 60);
+
+/// How long a recovery in read-only mode keeps the phone before it starts
+/// the system on its own.
+#[cfg(target_os = "android")]
+const READ_ONLY_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// In read-only mode, start the system after [`READ_ONLY_FOR`], however the
+/// recovery stands: one brought up for the first time may show nothing and
+/// offer no adb, and a phone asked to start the recovery would otherwise
+/// stay in it however it is restarted.
+#[cfg(target_os = "android")]
+fn leave_read_only_mode_in_time() {
+    if !skyward_block::guard::current().read_only() {
+        return;
+    }
+    // Starting the system would start the kernel that just failed again.
+    if kernel_update_panicked() {
+        let _ = skyward_sys::kmsg("read-only mode: the kernel update's last start panicked, so the recovery stays");
+        return;
+    }
+    let _ = std::thread::Builder::new().name("read-only-timer".into()).spawn(|| {
+        std::thread::sleep(READ_ONLY_FOR);
+        let _ = skyward_sys::kmsg("read-only mode: time is up, so the system starts");
+        let _ = skyward_sys::power(Power::System);
+    });
 }
 
 /// Map and mount the slot's partitions from super, then bring up what runs

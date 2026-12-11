@@ -11,6 +11,12 @@ pub struct State {
     /// The language was chosen on the language page, now or at an earlier
     /// start, where otherwise it is the one the system names.
     pub language_chosen: bool,
+    /// The languages the pages may speak: those the interface typeface
+    /// draws, each of them unless told otherwise.
+    pub languages: Vec<Lang>,
+    /// The phone's bootloader's own mode is Samsung's Download mode: the
+    /// reboot page names it in the bootloader's place and leaves out EDL.
+    pub download_mode: bool,
     pub dark: bool,
     pub brightness: f32,
     /// How long the screen stays on with nothing touched, by its place in
@@ -110,6 +116,9 @@ pub struct State {
     /// Why the second system's start stopped, as its first program told
     /// it, which the systems page shows.
     pub system_notice: Option<String>,
+    /// A kernel update the recovery can take back, which the home page
+    /// offers; none where the runtime found none.
+    pub kernel_way_back: Option<KernelWayBack>,
     /// Where the data partition stands, and what is typed at the screen
     /// lock its users' own files wait on.
     pub data: Data,
@@ -195,11 +204,24 @@ pub struct State {
     pub traffic: Traffic,
 }
 
+/// A kernel update the recovery can take back: the boot image it wrote over
+/// lies at `path`, `size` bytes, checked against what the update recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KernelWayBack {
+    /// The new kernel's last start ended in the kernel's own panic net,
+    /// which restarted into the recovery.
+    pub panicked: bool,
+    pub path: String,
+    pub size: u64,
+}
+
 impl Default for State {
     fn default() -> Self {
         State {
             lang: Lang::Hans,
             language_chosen: false,
+            languages: Lang::ALL.to_vec(),
+            download_mode: false,
             dark: false,
             brightness: SLIDER_START,
             // Two minutes.
@@ -243,6 +265,7 @@ impl Default for State {
             system_pick: None,
             systems_work: None,
             system_notice: None,
+            kernel_way_back: None,
             data: Data::Closed,
             code: String::new(),
             search: String::new(),

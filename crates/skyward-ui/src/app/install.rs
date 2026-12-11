@@ -326,6 +326,23 @@ mod tests {
     use skyward_install::Failure;
 
     #[test]
+    fn a_kernel_update_to_take_back_shows_under_the_phone_and_installs_its_backup() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        assert!(!app.frame(&f, &i).hits.iter().any(|h| h.action == Action::RestoreKernel), "none without a kernel update");
+        let way = KernelWayBack { panicked: true, path: "/cache/kupdate/boot.bak".into(), size: 64 << 20 };
+        app.set_kernel_way_back(Some(way));
+        crate::canvas::watch_texts();
+        app.frame(&f, &i);
+        let drawn: Vec<String> = crate::canvas::take_watched().drawn.into_iter().map(|d| d.text).collect();
+        assert!(drawn.iter().any(|t| t == "新内核未能启动"), "{drawn:?}");
+        assert_eq!(tap(&mut app, &f, &i, Action::RestoreKernel), vec![Effect::InstallPath("/cache/kupdate/boot.bak".into())]);
+        assert_eq!(app.screen(), Screen::Installing, "the image install takes it from here: the partition, then a swipe");
+        app.set_kernel_way_back(None);
+        assert!(app.state.kernel_way_back.is_none());
+    }
+
+    #[test]
     fn leaving_while_waiting_cancels_and_the_end_clears_it() {
         let (f, i) = (fonts(), info());
         let mut app = sideloading(&f, &i);

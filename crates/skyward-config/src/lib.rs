@@ -8,8 +8,22 @@ use std::path::Path;
 pub mod ramdisk {
     /// The device configuration, copied from `devices/<codename>.toml`.
     pub const CONFIG: &str = "skyward/device.toml";
-    /// The UI typeface.
+    /// The UI typeface: MiSans, or the one a device's image is packed with
+    /// in its place, which keeps the same path.
     pub const FONT: &str = "skyward/MiSansVF.ttf";
+    /// The UI typeface's licence, where its terms ask that it travel with
+    /// every copy of the font, as the SIL Open Font License does.
+    pub const FONT_LICENSE: &str = "skyward/interface-license.txt";
+    /// Where it is there, the recovery starts in read-only mode: every
+    /// partition but misc is held, and nothing that writes starts.
+    pub const READ_ONLY: &str = "skyward/read-only";
+    /// The recovery's own mount table, which init and install scripts read
+    /// (as /etc/recovery.fstab, /etc linking to /system/etc).
+    pub const RECOVERY_FSTAB: &str = "system/etc/recovery.fstab";
+    /// The reboot command adbd and the shell run.
+    pub const REBOOT: &str = "system/bin/reboot";
+    /// The SELinux policy init loads in recovery mode.
+    pub const SEPOLICY: &str = "sepolicy";
     /// The terminal's monospaced typeface.
     pub const MONO: &str = "skyward/KirkMono-Regular.ttf";
     /// The monospaced typeface's licence, which travels with every copy of
@@ -34,6 +48,9 @@ pub mod ramdisk {
     pub const TASK_PROFILES: &str = "system/etc/task_profiles.json";
     /// The init rules that set up file transfer's USB function.
     pub const MTP_RC: &str = "system/etc/init/skyward-mtp.rc";
+    /// The init rules a device's configuration asks for, such as services
+    /// to stop.
+    pub const DEVICE_RC: &str = "system/etc/init/skyward-device.rc";
 
     /// Whether the running root is Skyward's recovery ramdisk.
     pub fn in_recovery() -> bool {
@@ -89,6 +106,24 @@ pub struct DeviceConfig {
     /// The stock build the recovery is made on.
     #[serde(default)]
     pub stock: Option<Stock>,
+    /// What the packer changes in the stock recovery's SELinux policy.
+    #[serde(default)]
+    pub selinux: Selinux,
+    /// Services of the stock recovery's init the recovery stops as it
+    /// starts, such as one that fails and is started again and again.
+    /// None unless named.
+    #[serde(default)]
+    pub stopped: Vec<String>,
+}
+
+/// SELinux in the recovery, as the packer leaves its policy.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Selinux {
+    /// Domains made permissive in the stock recovery's `/sepolicy`, such as
+    /// `recovery` on a phone whose stock policy keeps the recovery's own
+    /// domain from what Skyward does. None unless named.
+    #[serde(default)]
+    pub permissive: Vec<String>,
 }
 
 /// The stock build a recovery is made on: the phone maker's full update
@@ -300,6 +335,18 @@ pub struct Device {
     pub model: String,
     #[serde(default = "default_true")]
     pub ab: bool,
+    /// Whether the bootloader's own mode is Samsung's Download mode, which
+    /// `reboot,download` enters: the reboot page then offers it in the
+    /// bootloader's place and leaves out EDL, which Samsung keeps closed.
+    #[serde(default)]
+    pub download_mode: bool,
+    /// Whether the recovery's `reboot` command is Skyward's, which with no
+    /// target starts the system with no reason. A Samsung kernel takes no
+    /// reason as a normal start and clears the one that keeps the phone
+    /// coming back to the recovery; the stock `reboot` says `shell`, which
+    /// it leaves standing. A target given goes through as it is.
+    #[serde(default)]
+    pub reboot_command: bool,
     /// SoC marketing name shown on the About page.
     #[serde(default)]
     pub soc: Option<Names>,
@@ -323,6 +370,11 @@ pub struct Display {
     /// sliding over another rounds its leading corners to it.
     #[serde(default)]
     pub corner_radius: u32,
+    /// The raw backlight level of the panel's normal maximum, its brightest
+    /// short of the boost it keeps for direct sunlight, on phones whose
+    /// device tree does not say it the way Xiaomi's panels do.
+    #[serde(default)]
+    pub backlight_normal_max: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -362,6 +414,12 @@ pub struct Partitions {
     /// them starts.
     #[serde(default)]
     pub mounted: Vec<String>,
+    /// Partitions the recovery never writes, such as the boot chain's
+    /// firmware, the phone's identity and the whole storage devices: each
+    /// is marked read-only in the kernel as the recovery starts, and
+    /// Skyward's own writes to it are refused. None unless named.
+    #[serde(default)]
+    pub protected: Vec<String>,
 }
 
 /// A program from the phone's own partitions that the recovery keeps

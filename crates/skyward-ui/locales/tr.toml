@@ -589,6 +589,9 @@ filesystems = "Dosya sistemleri"
 [home]
 tap_to_see_why = "Nedenini görmek için dokunun"
 no_second_system = "İkinci sistem yok"
+kernel_failed = "Yeni çekirdek açılmadı"
+kernel_unconfirmed = "Çekirdek güncellemesi henüz onaylanmadı"
+kernel_restore = "Önceki çekirdeği geri koymak için dokunun"
 
 [skyward_update]
 updating = "Güncelleniyor"

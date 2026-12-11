@@ -155,6 +155,22 @@ const REBOOT_TARGETS: [(Text, Option<Text>); 6] = [
     (texts::reboot::target::POWER_OFF, None),
 ];
 
+/// The place in [`TARGETS`] of each target the reboot page lists: on a
+/// phone whose bootloader's own mode is Samsung's Download mode, all but
+/// EDL, which Samsung keeps closed.
+fn reboot_listed(s: &State) -> Vec<usize> {
+    (0..TARGETS.len()).filter(|&k| !(s.download_mode && TARGETS[k] == Target::Edl)).collect()
+}
+
+/// The name of the target in place `k` of [`TARGETS`] and what is said
+/// under it: Samsung's Download mode in the bootloader's place.
+fn reboot_label(s: &State, k: usize) -> (Text, Option<Text>) {
+    match TARGETS[k] {
+        Target::Bootloader if s.download_mode => (same("Download"), None),
+        _ => REBOOT_TARGETS[k],
+    }
+}
+
 /// A canvas for a page `h` tall in the colour `bg`, holding the rows `cx`
 /// asks to be drawn.
 fn sheet(cx: &Ctx, h: u32, bg: Rgba) -> Canvas {
@@ -213,8 +229,9 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
         None => i.codename.clone(),
     };
     // Under the phone's name the card holds only what asks for something to
-    // be done: a battery too low to install on, an update waiting to merge,
-    // and a restart into the slot the system does not run from now.
+    // be done: a battery too low to install on, a kernel update to take
+    // back, an update waiting to merge, and a restart into the slot the
+    // system does not run from now.
     let low = match i.battery.as_ref().and_then(skyward_install::battery_refusal) {
         Some(Refusal::Battery { level, charging }) => Some(fmt::battery_low(l, level, charging)),
         _ => None,
@@ -228,6 +245,16 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
     if let Some((title, note)) = &low {
         rows.push(Row::new(title).icon(RED, Icon::Battery).subtitle(note).trail(Trail::None));
         opens.push(None);
+    }
+    // A kernel update that can be taken back: the new kernel did not
+    // start, or has not been confirmed yet.
+    if let Some(way) = &cx.state.kernel_way_back {
+        let (title, colour) = match way.panicked {
+            true => (texts::home::KERNEL_FAILED, RED),
+            false => (texts::home::KERNEL_UNCONFIRMED, ORANGE),
+        };
+        rows.push(Row::new(l.pick(title)).icon(colour, Icon::Restore).subtitle(l.pick(texts::home::KERNEL_RESTORE)).trail(Trail::Arrow));
+        opens.push(Some(Action::RestoreKernel));
     }
     if let Some(note) = fmt::snapshot_note(l, &i.snapshot) {
         rows.push(Row::new(fmt::snapshot(l, &i.snapshot)).icon(ORANGE, Icon::Layers).subtitle(note).trail(Trail::Arrow));
@@ -286,7 +313,7 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
     ], tools_active);
     out.extend(hits(&tools.rows, &tool_screens.map(Action::Open)));
     y = tools.bottom + t.m.card_gap;
-    let target = l.pick(REBOOT_TARGETS[cx.state.reboot].0);
+    let target = l.pick(reboot_label(cx.state, cx.state.reboot).0);
     let system_screens = [Screen::Wipe, Screen::Advanced, Screen::Settings, Screen::Reboot];
     let system_active = active.and_then(|a| system_screens.iter().position(|&s| s == a));
     let system = widgets::list_active(&mut c, t, f, y, &[
@@ -618,7 +645,8 @@ pub fn specs(cx: &Ctx) -> Frame {
     y = widgets::info_card(&mut c, t, f, y + gap, &[(l.pick(texts::specs::INTERNAL_STORAGE), storage)]);
     let links = widgets::list(&mut c, t, f, y + gap, &[
         Row::new(l.pick(texts::page::LICENSE)).trail(Trail::Value("GPL-3.0")),
-        Row::new(l.pick(texts::page::FONTS)).trail(Trail::Value("MiSans")),
+        // MiSans, or by its own name a typeface packed in its place.
+        Row::new(l.pick(texts::page::FONTS)).trail(Trail::Value(if f.info.open_font_license() { &f.info.family } else { "MiSans" })),
     ]);
     out.extend(hits(&links.rows, &[Action::Open(Screen::License), Action::Open(Screen::FontLicense)]));
     Frame::new(t, fit(c, t, links.bottom), out, l.pick(texts::page::SPECS), top)
@@ -742,10 +770,11 @@ pub fn reboot(cx: &Ctx) -> Frame {
     let mut out = Vec::new();
     let top = t.m.content_top;
     let mut y = widgets::section_first(&mut c, t, f, top, l.pick(texts::reboot::TO));
-    let rows: Vec<Row> = REBOOT_TARGETS
+    let listed = reboot_listed(s);
+    let rows: Vec<Row> = listed
         .iter()
-        .enumerate()
-        .map(|(k, &(title, sub))| {
+        .map(|&k| {
+            let (title, sub) = reboot_label(s, k);
             let r = Row::new(l.pick(title)).trail(Trail::Check(s.reboot == k));
             match sub {
                 Some(text) => r.subtitle(l.pick(text)),
@@ -754,7 +783,7 @@ pub fn reboot(cx: &Ctx) -> Frame {
         })
         .collect();
     let targets = widgets::list(&mut c, t, f, y, &rows);
-    let picks: Vec<Action> = (0..TARGETS.len()).map(Action::RebootTarget).collect();
+    let picks: Vec<Action> = listed.iter().copied().map(Action::RebootTarget).collect();
     out.extend(hits(&targets.rows, &picks));
     y = targets.bottom;
     if let Some(slot) = cx.info.slot {
@@ -2966,9 +2995,11 @@ pub fn language(cx: &Ctx) -> Frame {
     let (t, f, l) = (cx.t, cx.f, cx.state.lang);
     let mut c = long_page(cx);
     let top = t.m.content_top;
-    let rows: Vec<Row> = Lang::ALL.iter().map(|&k| Row::new(k.name()).trail(Trail::Check(k == l))).collect();
+    let langs = &cx.state.languages;
+    let rows: Vec<Row> = langs.iter().map(|&k| Row::new(k.name()).trail(Trail::Check(k == l))).collect();
     let list = widgets::list(&mut c, t, f, top, &rows);
-    let out = hits(&list.rows, &Lang::ALL.map(Action::Language));
+    let actions: Vec<Action> = langs.iter().copied().map(Action::Language).collect();
+    let out = hits(&list.rows, &actions);
     Frame::new(t, fit(c, t, list.bottom), out, l.pick(texts::page::LANGUAGE), top)
 }
 
@@ -3092,12 +3123,20 @@ pub fn font_license(cx: &Ctx) -> Frame {
     let top = t.m.content_top;
     let (typeface, version, copyright) = (l.pick(texts::fonts::TYPEFACE), l.pick(texts::fonts::VERSION), l.pick(texts::fonts::COPYRIGHT));
     let y = widgets::section_first(&mut c, t, f, top, l.pick(texts::fonts::INTERFACE_TEXT));
-    let y = widgets::info_card(&mut c, t, f, y, &[
-        (typeface, f.info.family.clone()),
-        (version, f.info.version.clone()),
-        (copyright, f.info.copyright.clone().expect("MiSans names its copyright holder")),
-    ]);
-    let y = widgets::paragraph(&mut c, t, f, y + t.m.dp(4.0), l.pick(texts::fonts::MISANS));
+    // The interface typeface says itself what terms it is used under: the
+    // Open Font License, whose name the card gives as it does the terminal
+    // typeface's, with the licence file beside the font in the image; or
+    // MiSans's own agreement, which the paragraph after it tells of.
+    let ofl = f.info.open_font_license();
+    let mut rows = vec![(typeface, f.info.family.clone()), (version, f.info.version.clone())];
+    rows.extend(f.info.copyright.clone().map(|holder| (copyright, holder)));
+    if ofl {
+        rows.push((l.pick(texts::license::TERMS_TITLE), l.pick(texts::fonts::OFL).to_string()));
+    }
+    let mut y = widgets::info_card(&mut c, t, f, y, &rows);
+    if !ofl {
+        y = widgets::paragraph(&mut c, t, f, y + t.m.dp(4.0), l.pick(texts::fonts::MISANS));
+    }
     let y = widgets::section(&mut c, t, f, y, l.pick(texts::fonts::TERMINAL_TEXT));
     let holders: Vec<&str> = MONO_LICENSE.lines().take_while(|l| l.starts_with("Copyright")).collect();
     let y = widgets::info_card(&mut c, t, f, y, &[

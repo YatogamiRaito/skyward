@@ -594,6 +594,9 @@ filesystems = "Systèmes de fichiers"
 [home]
 tap_to_see_why = "Appuyez pour voir pourquoi"
 no_second_system = "Aucun second système"
+kernel_failed = "Le nouveau noyau n'a pas démarré"
+kernel_unconfirmed = "Mise à jour du noyau pas encore confirmée"
+kernel_restore = "Touchez pour remettre le noyau précédent"
 
 [skyward_update]
 updating = "Mise à jour en cours"

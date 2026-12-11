@@ -530,6 +530,7 @@ impl<R: Read> Read for Counted<'_, R> {
 }
 
 fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<Vec<PathBuf>> {
+    skyward_block::guard::writes_allowed("restoring a backup")?;
     let manifest = Manifest::read(&t.folder)?;
     if manifest.device != t.device {
         return Err(Refusal::OtherPhone(manifest.device).into());
@@ -748,6 +749,7 @@ fn target(item: &Item, slot: Slot) -> PathBuf {
 /// from the storage and see that it holds what was stored: twice the
 /// part's bytes, told as they go.
 fn write_image(device: &Path, folder: &Path, stored: &Stored, telling: &mut Telling) -> Result<()> {
+    skyward_block::guard::check(device)?;
     let mut reader = Reader::open(folder, stored);
     let mut out = OpenOptions::new().write(true).open(device).with_context(|| format!("open {}", device.display()))?;
     copy(&mut reader, &mut out, stored.size, &AtomicBool::new(false), telling).with_context(|| format!("write {}", device.display()))?;

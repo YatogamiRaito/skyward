@@ -522,6 +522,33 @@ mod tests {
     }
 
     #[test]
+    fn with_a_typeface_that_draws_no_chinese_the_pages_speak_english_and_offer_the_rest() {
+        let (f, i) = (fonts(), info());
+        let latin: Vec<Lang> = Lang::ALL.into_iter().filter(|l| !matches!(l, Lang::Hans | Lang::Hant | Lang::Ja)).collect();
+        let mut app = opened(Screen::Settings, &f, &i);
+        assert_eq!(app.state.lang, Lang::Hans, "the pages' own language, before");
+        app.speak_only(latin.clone());
+        assert_eq!(app.state.lang, Lang::En, "gives way to English");
+        app.take_settings(None, Some(Lang::Hans));
+        assert_eq!(app.state.lang, Lang::En, "and so does the one the system names");
+        let chose_chinese = Settings { language: Some("zh-CN".into()), ..Settings::default() };
+        app.take_settings(Some(&chose_chinese), None);
+        assert_eq!((app.state.lang, app.state.language_chosen), (Lang::En, false), "and one chosen at an earlier start");
+        tap(&mut app, &f, &i, Action::Open(Screen::Language));
+        let listed = |app: &mut App, l: Lang| {
+            let frame = app.frame(&f, &i);
+            frame.hits.iter().any(|h| h.action == Action::Language(l))
+                || frame.rows.as_ref().and_then(|r| r.action.map(|a| (0..r.count()).any(|k| a(k) == Action::Language(l)))).unwrap_or(false)
+        };
+        assert!(listed(&mut app, Lang::Tr) && !listed(&mut app, Lang::Ja), "the page lists Turkish and not Japanese");
+        app.act(Action::Language(Lang::Ja), 0);
+        assert_eq!(app.state.lang, Lang::En, "a language left out is not spoken, however it is asked for");
+        tap(&mut app, &f, &i, Action::Language(Lang::Tr));
+        assert_eq!((app.state.lang, app.state.language_chosen), (Lang::Tr, true));
+        assert_eq!(app.state.languages, latin, "the language page lists the rest");
+    }
+
+    #[test]
     fn the_other_pages_choices_are_kept_too() {
         let (f, i) = (fonts(), info());
         let mut app = opened(Screen::Settings, &f, &i);

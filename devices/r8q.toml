@@ -1,0 +1,99 @@
+# Galaxy S20 FE (Snapdragon), SM-G780G. Tried on the phone: read-only bring-up, and a kernel update installed
+# (docs/r8q-port.md). Measurements below are from the phone.
+#
+# Sources:
+#   measured = read-only adb queries on the phone, 2026-12-09/10 (vendor G780GXXSHEYJ1,
+#              kernel 4.19.325-cip137 d4f3e5d1e72c)
+#   TeamWin  = TeamWin/android_device_samsung_r8q, android-12.1 (Apache-2.0)
+#
+# This device has no A/B slots but has super (dynamic partitions, one metadata slot); the code that
+# handles that is described in docs/r8q-port.md.
+
+# measured (A1b, A2): Samsung's dsmsd (device security monitoring, which reports to Samsung) exits at once in the
+# recovery and init starts it again every 5 s. Nothing in the recovery needs it.
+stopped = ["dsmsd"]
+
+[device]
+codename = "r8q"
+brand = "Samsung"
+model = "Galaxy S20 FE"
+ab = false
+# Samsung: the bootloader's own mode is Download mode (`reboot,download`, the kernel's sec_debug table);
+# the reboot page offers it in the bootloader's place and leaves out EDL.
+download_mode = true
+# measured (A2, 2026-12-11): `adb reboot` in recovery ran /system/bin/reboot, which said `reboot,shell`;
+# Samsung's kernel leaves the recovery restart reason standing for a reason it does not know, and the
+# phone came back to the recovery. Skyward's `reboot` gives no reason for no target, as its own
+# "System" does. The kernel's other protections (a crash in recovery, the kupdate panic net) are
+# untouched: neither goes through a userspace reboot.
+reboot_command = true
+soc = { hans = "高通骁龙 865", hant = "高通驍龍 865", en = "Qualcomm Snapdragon 865" }
+# measured: G780GXXSHEYJ1. ro.build.* is spoofed as S911B, so the vendor version is shown.
+os_version_prop = "ro.vendor.build.version.incremental"
+
+[display]
+# measured: 1080 x 2400, density 480, corner radius 96 px (dumpsys display RoundedCorners)
+width = 1080
+height = 2400
+density = 480
+diagonal = 6.5
+corner_radius = 96
+# measured: panel0-backlight max_brightness is 486, as TeamWin's r8q tree has it; Samsung panels keep
+# the top of the range for high brightness mode. 255 until measured on the phone in recovery.
+backlight_normal_max = 255
+
+[modules]
+# measured: no /vendor/lib/modules, /proc/modules is empty. Touch (sec_touchscreen), display and keys
+# (gpio_keys, qpnp_pon) are built into the kernel; there is nothing to load.
+sources = []
+load = []
+
+# measured: /vendor/etc/fstab.qcom mounts apnhlos at /vendor/firmware_mnt as vfat, read-only.
+[firmware]
+partition = "apnhlos"
+
+[partitions]
+# Not mounted yet: persist (/mnt/vendor/persist), which the secure world (qseecomd) uses, is only
+# needed for decryption, and it is held below. Decryption will have to mount it read-only.
+mounted = []
+# Never written from the recovery (docs/r8q-port.md, "Safety"). Each is marked read-only in the
+# kernel as the recovery starts, and Skyward's own writes to it are refused. All are partitions
+# measured in /dev/block/by-name. Left writable: what a ROM or kernel zip writes (super, boot, dtbo,
+# prism) and what the recovery itself needs (recovery, cache, userdata, metadata, misc).
+protected = [
+    # The whole storage devices: a write to one of these overwrites partition tables.
+    "sda", "sdb", "sdc", "sdd",
+    # Boot chain, secure world and firmware.
+    "xbl", "xbl_config", "abl", "aop", "tz", "hyp", "devcfg", "keymaster", "cmnlib", "cmnlib64",
+    "qupfw", "uefisecapp", "uefivarstore", "storsec", "apdp", "msadp", "dsp", "modem", "apnhlos",
+    "bluetooth", "multiimgoem", "multiimgqti", "limits", "limits-cdsp", "tziccc", "spunvm", "secdata",
+    "ddr", "mdmddr", "bksecapp", "devinfo",
+    # The phone's identity, radio calibration and Samsung's own keys.
+    "efs", "sec_efs", "persist", "modemst1", "modemst2", "fsg", "fsc",
+    "mdm1m9kefs1", "mdm1m9kefs2", "mdm1m9kefs3", "mdm1m9kefsc",
+    "param", "steady", "keydata", "keyrefuge", "keystore", "ssd",
+    # Samsung's own verified boot data, which no ROM or kernel zip of this phone writes.
+    "vbmeta_samsung",
+]
+
+# measured: all present under /dev/block/by-name. mdm1m9kefs1/2/3/c exist as well; whether they
+# belong in the backup is an open question in docs/r8q-port.md.
+[backup]
+efs = ["efs", "sec_efs", "persist", "modemst1", "modemst2", "fsg", "fsc"]
+
+# measured (2026-12-10, first boot of the A1 image): Samsung's stock recovery loads /sepolicy with no
+# permissive domain, and the recovery domain may not make a file in the ramdisk. Skyward stopped at its
+# first step ("open /skyward/run/recovery.log: Permission denied"), init restarted it every 5 s, and the
+# phone stayed on its logo. The kernel logs no denials. The packer makes only the recovery domain
+# permissive, as OrangeFox and TWRP run.
+[selinux]
+# measured (A1b): adbd aborted (signal 6) within 30 ms of every start, so USB never came up. It starts as
+# root and moves its shell to su (--root_seclabel=u:r:su:s0), a transition a user build's policy grants
+# adbd only in userdebug; the check is adbd's own. su: the domain of adbd's root shell.
+permissive = ["recovery", "adbd", "su"]
+
+# Not written yet:
+#   [haptics]: Samsung vibration is /sys/class/timed_output/vibrator (timed_output). Skyward only
+#              uses kernel force-feedback events; needs a code change (K10).
+#   [wlan]:    a later phase.
+#   [stock]:   skyward-pack stock only reads Xiaomi payload.bin; the Samsung recovery.img is given by hand.

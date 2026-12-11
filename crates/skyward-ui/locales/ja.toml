@@ -584,6 +584,9 @@ filesystems = "ファイルシステム"
 [home]
 tap_to_see_why = "タップして原因を表示"
 no_second_system = "セカンドシステムなし"
+kernel_failed = "新しいカーネルが起動しませんでした"
+kernel_unconfirmed = "カーネルの更新はまだ確認されていません"
+kernel_restore = "タップして更新前のカーネルに戻す"
 
 [skyward_update]
 updating = "アップデート中"

@@ -37,6 +37,12 @@ pub enum SystemsWork {
 impl App {
     /// What the boot control holds of the slots, as the runtime read it, or
     /// why it could not.
+    /// The kernel update the recovery can take back, or none.
+    pub fn set_kernel_way_back(&mut self, way: Option<KernelWayBack>) {
+        self.state.kernel_way_back = way;
+        self.refresh();
+    }
+
     pub fn set_boot_slots(&mut self, slots: Result<BootSlots, String>) {
         self.state.boot_slots = Some(slots);
         self.refresh();

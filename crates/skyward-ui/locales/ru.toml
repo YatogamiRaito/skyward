@@ -599,6 +599,9 @@ filesystems = "Файловые системы"
 [home]
 tap_to_see_why = "Нажмите, чтобы узнать причину"
 no_second_system = "Второй системы нет"
+kernel_failed = "Новое ядро не запустилось"
+kernel_unconfirmed = "Обновление ядра ещё не подтверждено"
+kernel_restore = "Нажмите, чтобы вернуть ядро, стоявшее до обновления"
 
 [skyward_update]
 updating = "Обновление"

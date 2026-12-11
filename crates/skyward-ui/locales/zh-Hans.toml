@@ -584,6 +584,9 @@ filesystems = "文件系统"
 [home]
 tap_to_see_why = "点按查看原因"
 no_second_system = "未安装第二系统"
+kernel_failed = "新内核未能启动"
+kernel_unconfirmed = "内核更新尚未确认"
+kernel_restore = "点按以恢复更新前的内核"
 
 [skyward_update]
 updating = "正在更新"

@@ -168,6 +168,7 @@ pub struct Plan {
 /// only as one the system makes afresh as it starts, unless `reformat`
 /// names the filesystem the system asked for it to be made as here.
 pub fn factory_reset(reformat: Option<String>) -> Result<Plan, Stop> {
+    skyward_block::guard::writes_allowed("a factory reset").map_err(|e| Stop::Closed(format!("{e:#}")))?;
     let plan = (|| -> Result<Result<Plan, Refusal>> {
         if let Some(hold) = update_hold()? {
             return Ok(Err(Refusal::Update(hold)));
@@ -265,6 +266,7 @@ pub struct Parts {
 /// the system asked for that filesystem. `logs` are the phone's own log
 /// folders in the data partition.
 pub fn parts(steps: Vec<Step>, logs: &[String], reformat: Option<String>) -> Result<Parts, Stop> {
+    skyward_block::guard::writes_allowed("wiping").map_err(|e| Stop::Closed(format!("{e:#}")))?;
     assert!(
         steps.iter().all(|s| !matches!(s, Step::Data | Step::Metadata)),
         "the data partition and /metadata are erased whole only by a factory reset, not {steps:?}"

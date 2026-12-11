@@ -580,6 +580,17 @@ mod tests {
         crc.sum()
     }
 
+    /// The S20 FE's kernel update script unpacks its own zip so.
+    #[test]
+    fn a_folder_before_the_archive_and_names_after_it_are_read() {
+        let r = request(&["-o", "-q", "-d", "/tmp/kupdate", "/sideload/package.zip", "kupdate.prop", "SHA256SUMS", "boot.img", "kernel", "dtb", "tools/magiskboot"]);
+        assert_eq!(r.archive, PathBuf::from("/sideload/package.zip"));
+        assert_eq!(r.folder, Some("/tmp/kupdate/".into()));
+        assert_eq!(r.includes, patterns(&["kupdate.prop", "SHA256SUMS", "boot.img", "kernel", "dtb", "tools/magiskboot"]));
+        assert!(r.quiet && !r.pipe);
+        assert_eq!(r.overwrite, Overwrite::Always);
+    }
+
     #[test]
     fn options_are_read_as_ziptool_reads_them() {
         let r = request(&["-qo", "rom.zip", "bin/*", "-d", "/tmp", "-x", "*.txt", "-j", "META-INF/*"]);
