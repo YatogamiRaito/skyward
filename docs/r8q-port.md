@@ -345,7 +345,7 @@ $S getprop | grep -iE "usb|bootloader|vendor.build|security_patch"
    the maintainer's working files, not in this repository.
 3. ~~Toolchain~~ Installed 2026-12-10: Rust 1.100.0 with `aarch64-linux-android`, NDK r29 (29.0.14206865), `cargo-ndk`
    4.1.2. Windows builds go through WSL.
-5. After the way back restores `boot.bak`, what does the Kernel updates app make of the `pending` record it left?
-   Skyward reads `pending` and never changes it. To be checked on the phone after the first restore (A2b, step 5).
 4. Should the `mdm1m9kefs1/2/3/c` partitions be part of the EFS backup? Their names suggest an external Qualcomm modem
    EFS; whether SM-G780G actually uses them is not verified.
+5. After the way back restores `boot.bak`, what does the Kernel updates app make of the `pending` record it left?
+   Skyward reads `pending` and never changes it. To be checked on the phone after the first restore (A2b, step 5).
