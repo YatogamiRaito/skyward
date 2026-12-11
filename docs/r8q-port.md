@@ -341,7 +341,11 @@ $S getprop | grep -iE "usb|bootloader|vendor.build|security_patch"
 
 1. ~~What does the Kernel updates app write to the recovery?~~ Resolved, see 2a. The app's source is not in any public
    repository (read from the APK). Having it would help when testing the Skyward side.
-2. ~~Which base firmware?~~ `G780GXXSHEYJ1` (see A1). The firmware itself has not been downloaded yet (~6 GB).
-3. Toolchain (Rust 1.100, NDK r29, `cargo-ndk`): **not installed for now** (maintainer's decision, 2026-12-10).
+2. ~~Which base firmware?~~ `G780GXXSHEYJ1` (see A1), downloaded and unpacked; the images Skyward needs are kept with
+   the maintainer's working files, not in this repository.
+3. ~~Toolchain~~ Installed 2026-12-10: Rust 1.100.0 with `aarch64-linux-android`, NDK r29 (29.0.14206865), `cargo-ndk`
+   4.1.2. Windows builds go through WSL.
+5. After the way back restores `boot.bak`, what does the Kernel updates app make of the `pending` record it left?
+   Skyward reads `pending` and never changes it. To be checked on the phone after the first restore (A2b, step 5).
 4. Should the `mdm1m9kefs1/2/3/c` partitions be part of the EFS backup? Their names suggest an external Qualcomm modem
    EFS; whether SM-G780G actually uses them is not verified.
