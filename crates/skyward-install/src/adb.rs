@@ -340,6 +340,8 @@ pub struct Connection<L> {
     arrived: Vec<u8>,
     /// The block read last, to tell a package read in order.
     last: Option<u64>,
+    /// Where the blocks asked for and not read are counted.
+    dropped: Option<crate::fuse::Fetched>,
 }
 
 impl<L: Link> Connection<L> {
@@ -355,7 +357,13 @@ impl<L: Link> Connection<L> {
             asked: VecDeque::new(),
             arrived: Vec::new(),
             last: None,
+            dropped: None,
         }
+    }
+
+    /// Count the blocks asked for ahead and then not read into `fetched`.
+    pub fn count_dropped(&mut self, fetched: crate::fuse::Fetched) {
+        self.dropped = Some(fetched);
     }
 
     /// Forget the blocks asked for: the stream they were asked on is gone.
@@ -566,11 +574,18 @@ impl<L: Link> Connection<L> {
                 Incoming::Data(data) => self.arrive(data)?,
             }
         }
-        if let Some(out) = out {
-            if out.len() != len {
-                return Err(Error::Protocol(format!("block {index}: {len} bytes for {}", out.len())));
+        match out {
+            Some(out) => {
+                if out.len() != len {
+                    return Err(Error::Protocol(format!("block {index}: {len} bytes for {}", out.len())));
+                }
+                out.copy_from_slice(&self.arrived[..len]);
             }
-            out.copy_from_slice(&self.arrived[..len]);
+            None => {
+                if let Some(dropped) = &self.dropped {
+                    dropped.dropped(len);
+                }
+            }
         }
         self.arrived.drain(..len);
         self.asked.pop_front();
@@ -798,12 +813,17 @@ mod tests {
     #[test]
     fn a_read_elsewhere_drops_what_was_asked_ahead_and_still_gets_the_right_blocks() {
         let (mut conn, package, offer) = serving(40, true);
+        conn.count_dropped(crate::fuse::Fetched::default());
         for index in [0, 1, 2, 30, 3, 4, 39, 38, 5] {
             read(&mut conn, &offer, &package, index);
         }
+        let dropped = conn.dropped.clone().unwrap();
         let asked = conn.into_link().asked;
         assert!(asked.iter().all(|&i| i < offer.blocks()));
         assert_eq!(asked[..3], [0, 1, 2]);
+        let now = dropped.now();
+        assert!(now.dropped_blocks > 0, "what was asked ahead and passed over is counted");
+        assert_eq!(asked.len() as u64, 9 + now.dropped_blocks, "every block asked for was read or counted as dropped");
     }
 
     #[test]

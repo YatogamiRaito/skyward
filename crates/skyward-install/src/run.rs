@@ -114,7 +114,7 @@ impl Installer {
         let shared = Arc::new(Shared::default());
         let theirs = shared.clone();
         let worker = Worker::start("installer", move |events| {
-            let mut ctx = Context { events, commands: command_rx, shared: theirs, detach: Some(detach), options, origin };
+            let mut ctx = Context { events, commands: command_rx, shared: theirs, detach: Some(detach), options, origin, pace: Pace::Off };
             let outcome = work(&mut ctx);
             let _ = kmsg(&format!("install: {outcome:?}"));
             ctx.send(Event::Finished(outcome));
@@ -188,11 +188,42 @@ struct Context {
     detach: Option<Detach>,
     options: Options,
     origin: Origin,
+    pace: Pace,
+}
+
+/// The CPUs and the timeline of an install: ready once a package is
+/// served, running once installing it is agreed to. A package waiting on
+/// the screen to be agreed to leaves the CPUs at the system's own speeds.
+#[derive(Default)]
+enum Pace {
+    #[default]
+    Off,
+    Ready { fetched: fuse::Fetched, size: u64 },
+    Running { boost: skyward_sys::cpu::Boost, recorder: Option<timeline::Recorder> },
 }
 
 impl Context {
     fn send(&self, event: Event) {
         self.events.tell(event);
+    }
+
+    /// Installing begins, agreed to: run the CPUs flat out until it ends,
+    /// and take its timeline.
+    fn underway(&mut self) {
+        let Pace::Ready { fetched, size } = std::mem::take(&mut self.pace) else { return };
+        // Installing waits on the cable or the storage in turns, a few times
+        // for each block of the package; at the system's own speeds the
+        // CPUs stay slow through each short burst of work between waits.
+        let boost = skyward_sys::cpu::Boost::start();
+        let _ = kmsg(&format!("install: CPUs for the install: {}", if boost.done.is_empty() { "as they were".into() } else { boost.done.join(", ") }));
+        let origin = match self.origin {
+            Origin::Computer => "computer",
+            Origin::File => "file",
+            Origin::Asked { .. } => "asked",
+        };
+        let recorder = timeline::Recorder::start(fetched, size, origin, boost.done.clone());
+        let recorder = recorder.map_err(|e| kmsg(&format!("install: no timeline: {e:#}"))).ok();
+        self.pace = Pace::Running { boost, recorder };
     }
 }
 
@@ -431,23 +462,11 @@ fn conclude(done: Done, served: Result<Option<Fault>>, origin: Origin) -> Outcom
 /// Install the package being served, `size` bytes; `file_name` is the name
 /// of its file, where it is one on the phone.
 fn install<S>(ctx: &mut Context, mount: &Mount<S>, size: u64, file_name: Option<&str>) -> Result<Done> {
-    // Installing waits on the cable or the storage in turns, a few times for
-    // each block of the package; with the CPUs at the system's own speeds
-    // and idle cores powered down, each wait wakes slowly. They run flat out
-    // until it ends, and go back to as they were then.
-    let boost = skyward_sys::cpu::Boost::start();
-    let _ = kmsg(&format!("install: CPUs for the install: {}", if boost.done.is_empty() { "as they were".into() } else { boost.done.join(", ") }));
-    let origin = match ctx.origin {
-        Origin::Computer => "computer",
-        Origin::File => "file",
-        Origin::Asked { .. } => "asked",
-    };
-    let recorder = timeline::Recorder::start(mount.fetched(), size, origin, boost.done.clone());
-    if let Err(e) = &recorder {
-        let _ = kmsg(&format!("install: no timeline: {e:#}"));
-    }
+    ctx.pace = Pace::Ready { fetched: mount.fetched(), size };
     let done = install_served(ctx, mount, size, file_name);
-    if let Ok(recorder) = recorder {
+    // The CPUs go back to as they were once the timeline is kept.
+    let Pace::Running { boost, recorder } = std::mem::take(&mut ctx.pace) else { return done };
+    if let Some(recorder) = recorder {
         let outcome = match &done {
             Ok(Done::Decided(o)) => format!("{o:?}"),
             Ok(Done::Engine(code)) => format!("update_engine failed with {code}"),
@@ -467,8 +486,8 @@ fn install<S>(ctx: &mut Context, mount: &Mount<S>, size: u64, file_name: Option<
     done
 }
 
-/// Install the package being served, now that the CPUs and the timeline
-/// are set up for it.
+/// Install the package being served; where installing it begins, agreed
+/// to, [`Context::underway`] sets the CPUs and the timeline up for it.
 fn install_served<S>(ctx: &mut Context, mount: &Mount<S>, size: u64, file_name: Option<&str>) -> Result<Done> {
     let file = File::open(fuse::PACKAGE).context("open the package")?;
     let package = package::identify(BufReader::with_capacity(1 << 16, file))?;
@@ -493,7 +512,7 @@ fn install_served<S>(ctx: &mut Context, mount: &Mount<S>, size: u64, file_name: 
 /// user has picked how much room its root takes: its root goes into the
 /// data partition, which has to be open, and nothing of the installed
 /// system is written.
-fn install_system(ctx: &Context, contents: &skyward_systems::package::Contents) -> Result<Done> {
+fn install_system(ctx: &mut Context, contents: &skyward_systems::package::Contents) -> Result<Done> {
     let refused = |r| Ok(Done::Decided(Outcome::Refused(r)));
     if matches!(ctx.origin, Origin::Asked { .. }) {
         return refused(Refusal::SystemAsked);
@@ -529,6 +548,7 @@ fn install_system(ctx: &Context, contents: &skyward_systems::package::Contents) 
         Ok(other) => bail!("a system waiting for its size was told {other:?}"),
     };
     ensure!(sizes.contains(&size), "{size} bytes is not among the sizes offered, {sizes:?}");
+    ctx.underway();
     let program = Path::new("/").join(skyward_config::ramdisk::SYSTEM_INIT);
     let program = fs::read(&program).with_context(|| format!("read {}", program.display()))?;
     let mut zip = zip::ZipArchive::new(BufReader::with_capacity(1 << 20, File::open(fuse::PACKAGE).context("open the package")?)).context("read the package")?;
@@ -629,6 +649,7 @@ fn update_system<S>(ctx: &mut Context, mount: &Mount<S>, update: &Update) -> Res
             Ok(other) => bail!("an update waiting to be agreed to was told {other:?}"),
         }
     }
+    ctx.underway();
     ctx.send(Event::Installing { version });
     let kept = hold(ctx, slot)?;
     installed_boot_set()?;
@@ -869,6 +890,7 @@ fn flash_image(ctx: &mut Context, image: &Image, file_name: Option<&str>) -> Res
         Ok(Command::Cancel) | Err(_) => return Ok(Done::Decided(Outcome::Cancelled)),
         Ok(other) => bail!("an image waiting for its partition was told {other:?}"),
     };
+    ctx.underway();
     let target = partitions.iter().find(|t| t.name == partition).with_context(|| format!("{partition} is not among {partitions:?}"))?;
     let mut file = BufReader::with_capacity(1 << 20, File::open(fuse::PACKAGE).context("open the package")?);
     match target.place {
@@ -1000,6 +1022,7 @@ fn run_script(ctx: &mut Context, size: u64) -> Result<Done> {
             Ok(other) => bail!("a script waiting to be agreed to was told {other:?}"),
         }
     }
+    ctx.underway();
     // A phone without A/B slots has one recovery partition, which the
     // script does not write over for a second slot, no second system, and
     // a script that maps the partitions in super itself, as Android's own

@@ -66,12 +66,19 @@ pub trait Source {
     /// Block `index` into `out`, which is as long as the block; the error
     /// says why it could not be read.
     fn read_block(&mut self, index: u64, out: &mut [u8]) -> Result<(), String>;
+
+    /// Count into `fetched` the blocks it brings and nobody reads.
+    fn count_into(&mut self, _fetched: Fetched) {}
 }
 
 /// The computer, sending the package with `adb sideload`.
 impl<L: Link> Source for Connection<L> {
     fn read_block(&mut self, index: u64, out: &mut [u8]) -> Result<(), String> {
         self.fetch(index, out).map_err(|e| e.to_string())
+    }
+
+    fn count_into(&mut self, fetched: Fetched) {
+        self.count_dropped(fetched);
     }
 }
 
@@ -180,6 +187,8 @@ struct FetchedCounts {
     blocks: AtomicU64,
     bytes: AtomicU64,
     nanos: AtomicU64,
+    dropped_blocks: AtomicU64,
+    dropped_bytes: AtomicU64,
 }
 
 /// What [`Fetched`] holds at one moment.
@@ -188,6 +197,10 @@ pub struct FetchedNow {
     pub blocks: u64,
     pub bytes: u64,
     pub waited_ms: u64,
+    /// Blocks brought ahead of the reads and then not read: what asking
+    /// ahead cost.
+    pub dropped_blocks: u64,
+    pub dropped_bytes: u64,
 }
 
 impl Fetched {
@@ -197,11 +210,31 @@ impl Fetched {
         self.0.nanos.fetch_add(nanos, Ordering::Relaxed);
     }
 
+    /// Count a block of `bytes` brought and not read.
+    pub fn dropped(&self, bytes: usize) {
+        self.0.dropped_blocks.fetch_add(1, Ordering::Relaxed);
+        self.0.dropped_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
     pub fn now(&self) -> FetchedNow {
         FetchedNow {
             blocks: self.0.blocks.load(Ordering::Relaxed),
             bytes: self.0.bytes.load(Ordering::Relaxed),
             waited_ms: self.0.nanos.load(Ordering::Relaxed) / 1_000_000,
+            dropped_blocks: self.0.dropped_blocks.load(Ordering::Relaxed),
+            dropped_bytes: self.0.dropped_bytes.load(Ordering::Relaxed),
+        }
+    }
+
+    /// What has been counted since `before`.
+    pub fn since(&self, before: FetchedNow) -> FetchedNow {
+        let now = self.now();
+        FetchedNow {
+            blocks: now.blocks - before.blocks,
+            bytes: now.bytes - before.bytes,
+            waited_ms: now.waited_ms.saturating_sub(before.waited_ms),
+            dropped_blocks: now.dropped_blocks - before.dropped_blocks,
+            dropped_bytes: now.dropped_bytes - before.dropped_bytes,
         }
     }
 }
@@ -463,6 +496,7 @@ mod device {
                 .name("sideload-fuse".into())
                 .spawn(move || {
                     let mut source = source;
+                    source.count_into(server.fetched());
                     let result = serve(&self.dev, &mut server, &mut source);
                     (source, result.map(|()| server.fault().cloned()))
                 })
