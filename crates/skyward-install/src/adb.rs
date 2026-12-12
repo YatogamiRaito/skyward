@@ -2,6 +2,7 @@
 //! the connection handshake, the sideload-host stream, and the block
 //! requests that pull a package from the computer a piece at a time.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::io;
 use zerocopy::little_endian::U32;
@@ -314,6 +315,13 @@ enum Incoming {
     Ready,
 }
 
+/// How many blocks beyond the one being read are asked for ahead while the
+/// package is read in order. The computer answers each request in the
+/// order it came, so the next blocks are on their way while one is used,
+/// and the time a request takes to go there and back is no longer spent
+/// once for every block: 512 KiB in blocks of 64 KiB.
+const AHEAD: usize = 8;
+
 /// A connection to the computer's adb.
 pub struct Connection<L> {
     link: L,
@@ -322,11 +330,39 @@ pub struct Connection<L> {
     version: u32,
     banner: Vec<u8>,
     stream: Option<Stream>,
+    /// The package the computer serves, once it has offered one: how many
+    /// blocks there are to ask ahead for.
+    offer: Option<Offer>,
+    /// The blocks asked for and not taken yet, in the order asked, each
+    /// with its length.
+    asked: VecDeque<(u64, usize)>,
+    /// What has come of them so far, in that order.
+    arrived: Vec<u8>,
+    /// The block read last, to tell a package read in order.
+    last: Option<u64>,
 }
 
 impl<L: Link> Connection<L> {
     pub fn new(link: L, banner: Vec<u8>) -> Connection<L> {
-        Connection { link, inbox: Vec::new(), chunk: vec![0; READ_CHUNK], version: VERSION, banner, stream: None }
+        Connection {
+            link,
+            inbox: Vec::new(),
+            chunk: vec![0; READ_CHUNK],
+            version: VERSION,
+            banner,
+            stream: None,
+            offer: None,
+            asked: VecDeque::new(),
+            arrived: Vec::new(),
+            last: None,
+        }
+    }
+
+    /// Forget the blocks asked for: the stream they were asked on is gone.
+    fn forget_asked(&mut self) {
+        self.asked.clear();
+        self.arrived.clear();
+        self.last = None;
     }
 
     /// The endpoints back, once the connection is done with.
@@ -380,6 +416,8 @@ impl<L: Link> Connection<L> {
         }
         self.version = cnxn.arg0.min(VERSION);
         self.stream = None;
+        self.offer = None;
+        self.forget_asked();
         let banner = self.banner.clone();
         self.send(&Packet::new(CNXN, VERSION, MAX_PAYLOAD, banner))
     }
@@ -392,6 +430,8 @@ impl<L: Link> Connection<L> {
             match self.accept_service()? {
                 (Service::SideloadHost(offer), remote) => {
                     self.stream = Some(Stream { remote, writable: true });
+                    self.offer = Some(offer);
+                    self.forget_asked();
                     self.send(&Packet::new(OKAY, LOCAL_ID, remote, []))?;
                     return Ok(offer);
                 }
@@ -461,6 +501,7 @@ impl<L: Link> Connection<L> {
                 OKAY if p.arg1 == LOCAL_ID => return Ok(Incoming::Ready),
                 CLSE if p.arg1 == LOCAL_ID => {
                     self.stream = None;
+                    self.forget_asked();
                     return Err(Error::Closed);
                 }
                 CNXN => {
@@ -478,7 +519,19 @@ impl<L: Link> Connection<L> {
         }
     }
 
-    /// Write on the stream once the computer has taken the last write.
+    /// Keep data that came on the stream: what blocks asked for ahead hold,
+    /// and nothing more.
+    fn arrive(&mut self, data: Vec<u8>) -> Result<(), Error> {
+        let owed: usize = self.asked.iter().map(|&(_, len)| len).sum();
+        if self.arrived.len() + data.len() > owed {
+            return Err(Error::Protocol("data nobody asked for".into()));
+        }
+        self.arrived.extend_from_slice(&data);
+        Ok(())
+    }
+
+    /// Write on the stream once the computer has taken the last write. The
+    /// blocks asked for ahead may come meanwhile, and are kept.
     fn write_stream(&mut self, data: &[u8]) -> Result<(), Error> {
         loop {
             match self.stream {
@@ -486,7 +539,7 @@ impl<L: Link> Connection<L> {
                 Some(s) if s.writable => break,
                 Some(_) => match self.incoming()? {
                     Incoming::Ready => self.mark_writable(),
-                    Incoming::Data(_) => return Err(Error::Protocol("data nobody asked for".into())),
+                    Incoming::Data(data) => self.arrive(data)?,
                 },
             }
         }
@@ -496,25 +549,67 @@ impl<L: Link> Connection<L> {
         self.send(&Packet::new(WRTE, LOCAL_ID, remote, data))
     }
 
-    /// Ask the computer for block `index` and read it into `out`, which is
-    /// as long as the block.
-    pub fn fetch(&mut self, index: u64, out: &mut [u8]) -> Result<(), Error> {
+    /// Ask the computer for block `index`, `len` bytes long.
+    fn ask(&mut self, index: u64, len: usize) -> Result<(), Error> {
         self.write_stream(format!("{index:08}").as_bytes())?;
-        let mut got = 0;
-        while got < out.len() {
+        self.asked.push_back((index, len));
+        Ok(())
+    }
+
+    /// Take the block asked for longest ago, once all of it has come, into
+    /// `out`, or nowhere where it is of no use now.
+    fn take_asked(&mut self, out: Option<&mut [u8]>) -> Result<(), Error> {
+        let (index, len) = *self.asked.front().expect("a block is taken only once asked for");
+        while self.arrived.len() < len {
             match self.incoming()? {
                 Incoming::Ready => self.mark_writable(),
-                Incoming::Data(data) => {
-                    let end = got + data.len();
-                    if end > out.len() {
-                        return Err(Error::Protocol(format!("block {index}: {end} bytes for {}", out.len())));
-                    }
-                    out[got..end].copy_from_slice(&data);
-                    got = end;
-                }
+                Incoming::Data(data) => self.arrive(data)?,
             }
         }
+        if let Some(out) = out {
+            if out.len() != len {
+                return Err(Error::Protocol(format!("block {index}: {len} bytes for {}", out.len())));
+            }
+            out.copy_from_slice(&self.arrived[..len]);
+        }
+        self.arrived.drain(..len);
+        self.asked.pop_front();
         Ok(())
+    }
+
+    /// Ask for the blocks after `index` that are not asked for yet, up to
+    /// [`AHEAD`] of them and never past the package's end, which the
+    /// computer takes as a broken request.
+    fn ask_ahead(&mut self, index: u64) -> Result<(), Error> {
+        let Some(offer) = self.offer else { return Ok(()) };
+        let mut next = self.asked.back().map_or(index + 1, |&(i, _)| i + 1).max(index + 1);
+        while self.asked.len() <= AHEAD && next < offer.blocks() {
+            self.ask(next, offer.block_len(next))?;
+            next += 1;
+        }
+        Ok(())
+    }
+
+    /// Read block `index` into `out`, which is as long as the block. Read in
+    /// order, the blocks after it are asked for ahead; a read elsewhere
+    /// takes the blocks asked for that it passes over and drops them.
+    pub fn fetch(&mut self, index: u64, out: &mut [u8]) -> Result<(), Error> {
+        let in_order = self.last.is_some_and(|last| last + 1 == index);
+        self.last = Some(index);
+        if self.asked.iter().any(|&(i, _)| i == index) {
+            while self.asked.front().is_some_and(|&(i, _)| i != index) {
+                self.take_asked(None)?;
+            }
+        } else {
+            while !self.asked.is_empty() {
+                self.take_asked(None)?;
+            }
+            self.ask(index, out.len())?;
+        }
+        if in_order {
+            self.ask_ahead(index)?;
+        }
+        self.take_asked(Some(out))
     }
 
     /// Tell the computer the package has been read and close the stream,
@@ -526,6 +621,12 @@ impl<L: Link> Connection<L> {
     /// End the serving of a package with `message`: [`DONE`], or [`FAILED`]
     /// for one the recovery could not install in rescue.
     pub fn finish_with(&mut self, message: &[u8; 8]) -> Result<(), Error> {
+        // The computer answers what was asked ahead before it reads the
+        // message; once it has, it ends, and a block it is still sending
+        // when the stream closes would end it with an error.
+        while !self.asked.is_empty() {
+            self.take_asked(None)?;
+        }
         self.write_stream(message)?;
         loop {
             match self.incoming()? {
@@ -541,6 +642,187 @@ impl<L: Link> Connection<L> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The computer's adb serving a package with `adb sideload`, as the
+    /// phone sees it over USB: it answers each block asked for in the
+    /// order asked, sends the next block only once the phone has taken the
+    /// last one, and gives up on a block past the package's end.
+    struct Computer {
+        package: Vec<u8>,
+        block: usize,
+        from_phone: Vec<u8>,
+        to_phone: Vec<u8>,
+        /// Blocks asked for and not sent yet.
+        queue: VecDeque<u64>,
+        /// Whether a block sent waits for the phone's OKAY.
+        sending: bool,
+        asked: Vec<u64>,
+        most_waiting: usize,
+        /// The message that ended serving, and the blocks still owed then.
+        ended: Option<([u8; 8], usize)>,
+    }
+
+    const REMOTE: u32 = 7;
+
+    impl Computer {
+        fn new(package: Vec<u8>, block: usize) -> Computer {
+            Computer {
+                package,
+                block,
+                from_phone: Vec::new(),
+                to_phone: Vec::new(),
+                queue: VecDeque::new(),
+                sending: false,
+                asked: Vec::new(),
+                most_waiting: 0,
+                ended: None,
+            }
+        }
+
+        fn say(&mut self, packet: Packet) {
+            self.to_phone.extend_from_slice(&packet.header(VERSION));
+            self.to_phone.extend_from_slice(&packet.payload);
+        }
+
+        /// Send the next block owed, where the phone took the last one.
+        fn pump(&mut self) {
+            if self.sending {
+                return;
+            }
+            if let Some(index) = self.queue.pop_front() {
+                let start = index as usize * self.block;
+                let data = self.package[start..(start + self.block).min(self.package.len())].to_vec();
+                self.say(Packet::new(WRTE, REMOTE, LOCAL_ID, data));
+                self.sending = true;
+            }
+        }
+
+        fn heard(&mut self, p: Packet) {
+            match p.command {
+                WRTE => {
+                    self.say(Packet::new(OKAY, REMOTE, LOCAL_ID, []));
+                    match p.payload.as_slice() {
+                        m if m == DONE || m == FAILED => {
+                            self.ended = Some((m.try_into().unwrap(), self.queue.len() + usize::from(self.sending)));
+                        }
+                        asked => {
+                            let index: u64 = std::str::from_utf8(asked).unwrap().parse().unwrap();
+                            let blocks = self.package.len().div_ceil(self.block) as u64;
+                            assert!(index < blocks, "block {index} of {blocks}: the computer gives up");
+                            assert!(self.ended.is_none(), "asked for block {index} after the end");
+                            self.asked.push(index);
+                            self.queue.push_back(index);
+                            self.most_waiting = self.most_waiting.max(self.queue.len());
+                        }
+                    }
+                }
+                OKAY => self.sending = false,
+                _ => {}
+            }
+        }
+    }
+
+    impl Link for Computer {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.to_phone.is_empty() {
+                self.pump();
+            }
+            if self.to_phone.is_empty() {
+                return Err(io::Error::other("the phone waits for what the computer will never send"));
+            }
+            let n = buf.len().min(self.to_phone.len());
+            buf[..n].copy_from_slice(&self.to_phone[..n]);
+            self.to_phone.drain(..n);
+            Ok(n)
+        }
+
+        fn write(&mut self, data: &[u8]) -> io::Result<()> {
+            self.from_phone.extend_from_slice(data);
+            while self.from_phone.len() >= HEADER_LEN {
+                let header = Header::parse(&self.from_phone[..HEADER_LEN].try_into().unwrap()).unwrap();
+                let len = HEADER_LEN + header.len as usize;
+                if self.from_phone.len() < len {
+                    break;
+                }
+                let payload = self.from_phone[HEADER_LEN..len].to_vec();
+                self.from_phone.drain(..len);
+                self.heard(Packet::new(header.command, header.arg0, header.arg1, payload));
+            }
+            Ok(())
+        }
+    }
+
+    /// A connection serving a package of `blocks` blocks of 4 KiB, the
+    /// last one short, the way sideload-host leaves it once accepted.
+    fn serving(blocks: usize, offered: bool) -> (Connection<Computer>, Vec<u8>, Offer) {
+        let block = 4096;
+        let package: Vec<u8> = (0..blocks * block - 1000).map(|i| (i % 251) as u8).collect();
+        let offer = Offer { size: package.len() as u64, block_size: block as u32 };
+        let mut conn = Connection::new(Computer::new(package.clone(), block), Vec::new());
+        conn.stream = Some(Stream { remote: REMOTE, writable: true });
+        conn.offer = offered.then_some(offer);
+        (conn, package, offer)
+    }
+
+    fn read(conn: &mut Connection<Computer>, offer: &Offer, package: &[u8], index: u64) {
+        let mut out = vec![0; offer.block_len(index)];
+        conn.fetch(index, &mut out).unwrap();
+        let start = index as usize * offer.block_size as usize;
+        assert_eq!(out, package[start..start + out.len()], "block {index}");
+    }
+
+    #[test]
+    fn a_package_read_in_order_has_its_next_blocks_asked_ahead_each_once_and_never_past_its_end() {
+        let (mut conn, package, offer) = serving(40, true);
+        for index in 0..offer.blocks() {
+            read(&mut conn, &offer, &package, index);
+        }
+        conn.finish().unwrap();
+        let computer = conn.into_link();
+        assert_eq!(computer.asked, (0..offer.blocks()).collect::<Vec<_>>(), "each block once, in order");
+        assert_eq!(computer.most_waiting, AHEAD + 1, "the block read and the ones ahead of it");
+        assert_eq!(computer.ended, Some((*DONE, 0)), "nothing was still owed when serving ended");
+    }
+
+    #[test]
+    fn serving_ends_cleanly_with_blocks_still_on_their_way() {
+        let (mut conn, package, offer) = serving(40, true);
+        for index in 0..5 {
+            read(&mut conn, &offer, &package, index);
+        }
+        assert!(conn.asked.len() > 1, "blocks were asked for ahead");
+        conn.finish().unwrap();
+        assert_eq!(conn.into_link().ended, Some((*DONE, 0)), "the phone took them all before it said it was done");
+    }
+
+    #[test]
+    fn a_read_elsewhere_drops_what_was_asked_ahead_and_still_gets_the_right_blocks() {
+        let (mut conn, package, offer) = serving(40, true);
+        for index in [0, 1, 2, 30, 3, 4, 39, 38, 5] {
+            read(&mut conn, &offer, &package, index);
+        }
+        let asked = conn.into_link().asked;
+        assert!(asked.iter().all(|&i| i < offer.blocks()));
+        assert_eq!(asked[..3], [0, 1, 2]);
+    }
+
+    #[test]
+    fn without_an_offer_each_block_is_asked_for_as_it_is_read() {
+        let (mut conn, package, offer) = serving(10, false);
+        for index in 0..4 {
+            read(&mut conn, &offer, &package, index);
+        }
+        let computer = conn.into_link();
+        assert_eq!(computer.asked, vec![0, 1, 2, 3]);
+        assert_eq!(computer.most_waiting, 1);
+    }
+
+    #[test]
+    fn a_block_of_the_wrong_length_is_refused() {
+        let (mut conn, _, _) = serving(10, false);
+        let mut out = vec![0; 100];
+        assert!(matches!(conn.fetch(0, &mut out), Err(Error::Protocol(_))));
+    }
 
     #[test]
     fn headers_carry_the_inverted_command_and_a_checksum_only_on_the_first_version() {
