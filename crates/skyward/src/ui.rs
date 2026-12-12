@@ -2601,14 +2601,21 @@ impl Pages<'_> {
                     skyward_sys::kmsg(&format!("asked on the recovery socket: {:?}", call.request))?;
                     match call.request {
                         // The answer goes out before the port leaves adb for
-                        // sideload, which takes the asking shell with it.
+                        // sideload, which takes the asking shell with it; and
+                        // sideload starts only once the program that asked
+                        // has been told so. One that gave up waiting, and
+                        // took it as refused, finds the phone as it left it.
                         Request::Sideload => {
-                            let (effects, said) = self.sideload_asked(now)?;
+                            let (said, start) = self.sideload_answer(now)?;
                             skyward_sys::kmsg(&format!("answered on the recovery socket: {said}"))?;
-                            if let Err(e) = call.answer(&said) {
-                                skyward_sys::kmsg(&format!("recovery socket: the program that asked did not hear the answer: {e}"))?;
+                            match (call.answer(&said), start) {
+                                (Ok(()), true) => self.app.sideload_asked(now).unwrap_or_default(),
+                                (Ok(()), false) => Vec::new(),
+                                (Err(e), _) => {
+                                    skyward_sys::kmsg(&format!("recovery socket: the program that asked did not hear the answer, nothing starts: {e}"))?;
+                                    Vec::new()
+                                }
                             }
-                            effects
                         }
                         request => answer(request, self.fastboot),
                     }
@@ -2871,14 +2878,14 @@ impl Pages<'_> {
     }
 
     /// A program in a shell asked to wait for `adb sideload`, as the menu's
-    /// ADB sideload does: the effects that start it, and the answer, `ok`,
-    /// or `busy:` with the work under way it would cross, or `refused:` and
-    /// why. Everything that could still stop it is checked here, as the
-    /// port goes over to sideload once the answer is out and takes the
-    /// asking shell with it.
-    fn sideload_asked(&mut self, now: u64) -> Result<(Vec<Effect>, String)> {
+    /// ADB sideload does: the answer, `ok`, or `busy:` with the work under
+    /// way it would cross, or `refused:` and why; and whether sideload is to
+    /// start once the answer is out. Everything that could still stop it is
+    /// checked here, as the port goes over to sideload after the answer and
+    /// takes the asking shell with it.
+    fn sideload_answer(&mut self, now: u64) -> Result<(String, bool)> {
         if self.sideloading {
-            return Ok((Vec::new(), "ok: waiting for adb sideload already".into()));
+            return Ok(("ok: waiting for adb sideload already".into(), false));
         }
         let under_way = [
             (self.fastboot, "fastboot runs"),
@@ -2895,15 +2902,15 @@ impl Pages<'_> {
             (self.leave_at.is_some(), "the phone is about to leave the recovery"),
         ];
         if let Some((_, what)) = under_way.iter().find(|(busy, _)| *busy) {
-            return Ok((Vec::new(), format!("busy: {what}")));
+            return Ok((format!("busy: {what}"), false));
+        }
+        if !self.app.may_sideload() {
+            return Ok(("busy: an install is under way".into(), false));
         }
         if !withhold(&mut self.transfer, &mut self.app, now)? {
-            return Ok((Vec::new(), "refused: file transfer keeps internal storage".into()));
+            return Ok(("refused: file transfer keeps internal storage".into(), false));
         }
-        Ok(match self.app.sideload_asked(now) {
-            Some(effects) => (effects, "ok".into()),
-            None => (Vec::new(), "busy: an install is under way".into()),
-        })
+        Ok(("ok".into(), true))
     }
 
     /// Whether an install may start: none runs, and file transfer has let

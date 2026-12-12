@@ -1,8 +1,12 @@
 //! twrp as scripts written for TWRP and OrangeFox run it in the recovery:
 //! `twrp sideload`, which leaves the recovery waiting for `adb sideload`, as
 //! its menu's ADB sideload does. It asks the recovery over its socket and
-//! says what the recovery answered: it ends with 0 once sideload waits, and
-//! with 2 when the recovery is busy or refuses, which it says why. The
+//! says what the recovery answered: it ends with 0 once sideload waits,
+//! with 2 when the recovery is busy or refuses, which it says why, and with
+//! 3 when no answer came: the recovery could not be reached, or did not
+//! answer in time, and how the phone stands is to be read from it (`adb
+//! get-state`). The recovery starts sideload only once its answer has gone
+//! out, so a twrp that gave up waiting leaves no sideload behind it. The
 //! answer goes out before the port leaves adb for sideload, so an adb shell
 //! that ran it may close without showing it; the computer sees the phone in
 //! sideload then. The other commands of TWRP's are not this recovery's.
@@ -16,6 +20,7 @@ use std::path::Path;
 const DONE: i32 = 0;
 const MISUSED: i32 = 1;
 const FAILED: i32 = 2;
+const UNKNOWN: i32 = 3;
 
 const USAGE: &str = "usage: twrp sideload\n";
 
@@ -53,11 +58,11 @@ fn run_with(args: &[OsString], io: &mut Io, ask: impl FnOnce(Request) -> anyhow:
         }
         Ok(None) => {
             let _ = writeln!(io.errors, "twrp: the recovery gave no answer");
-            FAILED
+            UNKNOWN
         }
         Err(e) => {
             let _ = writeln!(io.errors, "twrp: {e:#}");
-            FAILED
+            UNKNOWN
         }
     }
 }
@@ -89,8 +94,14 @@ mod tests {
     fn a_busy_or_refusing_recovery_fails_with_its_reason() {
         let (code, out, err, _) = twrp(&["sideload"], Ok(Some("busy: an install is under way".into())));
         assert_eq!((code, out.as_str(), err.as_str()), (FAILED, "", "twrp: busy: an install is under way\n"));
+    }
+
+    #[test]
+    fn no_answer_is_neither_yes_nor_no() {
         let (code, _, err, _) = twrp(&["sideload"], Err(anyhow::anyhow!("the recovery closed the socket without answering")));
-        assert_eq!((code, err.as_str()), (FAILED, "twrp: the recovery closed the socket without answering\n"));
+        assert_eq!((code, err.as_str()), (UNKNOWN, "twrp: the recovery closed the socket without answering\n"));
+        let (code, _, _, _) = twrp(&["sideload"], Ok(None));
+        assert_eq!(code, UNKNOWN);
     }
 
     #[test]

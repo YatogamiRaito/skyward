@@ -200,8 +200,8 @@ impl App {
     /// computer. While another install is under way the page says so, and
     /// none starts.
     pub fn sideload_asked(&mut self, now: u64) -> Option<Vec<Effect>> {
-        match self.state.install {
-            Install::Idle | Install::Finished { .. } => {
+        match self.may_sideload() {
+            true => {
                 self.begin_install(Install::Starting, Source::Computer, None);
                 if self.screen() == Screen::Installing {
                     self.refresh();
@@ -210,11 +210,16 @@ impl App {
                 }
                 Some(vec![Effect::Sideload])
             }
-            _ => {
+            false => {
                 self.say(self.state.lang.pick(INSTALL_UNFINISHED), now);
                 None
             }
         }
+    }
+
+    /// Whether sideload may start: no install is under way.
+    pub fn may_sideload(&self) -> bool {
+        matches!(self.state.install, Install::Idle | Install::Finished { .. })
     }
 
     /// Start an install from `source` afresh, of the file named `name` when
@@ -367,7 +372,9 @@ mod tests {
     #[test]
     fn a_program_asking_for_sideload_opens_it_from_any_page_and_not_over_an_install() {
         let mut app = App::new(Screen::Home, W, H, PPD);
+        assert!(app.may_sideload());
         assert_eq!(app.sideload_asked(0), Some(vec![Effect::Sideload]));
+        assert!(!app.may_sideload());
         assert_eq!(app.screen(), Screen::Installing);
         assert_eq!(app.state.install, Install::Starting);
         assert_eq!(app.state.source, Source::Computer);

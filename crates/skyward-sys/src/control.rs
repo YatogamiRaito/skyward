@@ -323,6 +323,19 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_to_a_program_that_has_gone_is_an_error() {
+        let path = socket("gone");
+        let control = Control::over(UnixListener::bind(&path).unwrap()).unwrap();
+        let mut stream = UnixStream::connect(&path).unwrap();
+        stream.write_all(b"s").unwrap();
+        drop(stream);
+        let mut calls = calls_within(&control, Duration::from_secs(5));
+        assert_eq!(calls.len(), 1);
+        assert!(calls.remove(0).answer("ok").is_err(), "the recovery learns that no one heard it, and starts nothing");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
     fn what_an_answer_accepts() {
         assert!(accepted("ok"));
         assert!(accepted("ok: waiting for adb sideload already"));
