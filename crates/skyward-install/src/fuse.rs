@@ -69,6 +69,11 @@ pub trait Source {
 
     /// Count into `fetched` the blocks it brings and nobody reads.
     fn count_into(&mut self, _fetched: Fetched) {}
+
+    /// Bring in what the next read will most likely want, while the reader
+    /// is busy with what it was just given. What goes wrong meanwhile is
+    /// for the next read to say.
+    fn ahead(&mut self) {}
 }
 
 /// The computer, sending the package with `adb sideload`.
@@ -79,6 +84,10 @@ impl<L: Link> Source for Connection<L> {
 
     fn count_into(&mut self, fetched: Fetched) {
         self.count_dropped(fetched);
+    }
+
+    fn ahead(&mut self) {
+        self.bring_next();
     }
 }
 
@@ -518,7 +527,12 @@ mod device {
             let mut fetch = |index: u64, out: &mut [u8]| source.read_block(index, out);
             let handled = server.handle(&buf[..n], &mut fetch)?;
             match handled {
-                Handled::Reply(r) => answer(dev, &r)?,
+                Handled::Reply(r) => {
+                    answer(dev, &r)?;
+                    // The reader has what it asked for and works on it; the
+                    // next block comes in meanwhile.
+                    source.ahead();
+                }
                 Handled::Silent => {}
                 Handled::Exit(r) => return answer(dev, &r),
             }

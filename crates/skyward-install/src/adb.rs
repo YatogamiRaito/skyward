@@ -342,6 +342,9 @@ pub struct Connection<L> {
     last: Option<u64>,
     /// Where the blocks asked for and not read are counted.
     dropped: Option<crate::fuse::Fetched>,
+    /// What went wrong while a block was brought in between reads, for the
+    /// next read to say.
+    broken: Option<Error>,
 }
 
 impl<L: Link> Connection<L> {
@@ -358,6 +361,7 @@ impl<L: Link> Connection<L> {
             arrived: Vec::new(),
             last: None,
             dropped: None,
+            broken: None,
         }
     }
 
@@ -368,6 +372,7 @@ impl<L: Link> Connection<L> {
 
     /// Forget the blocks asked for: the stream they were asked on is gone.
     fn forget_asked(&mut self) {
+        self.broken = None;
         self.asked.clear();
         self.arrived.clear();
         self.last = None;
@@ -605,10 +610,39 @@ impl<L: Link> Connection<L> {
         Ok(())
     }
 
+    /// Take in the block asked for longest ago, all of it, between reads.
+    /// The computer sends a block only once the one before it is taken, so
+    /// a block left waiting on the cable while what reads the package works
+    /// on the last one would make that work and the cable take turns. What
+    /// goes wrong is kept for the next read to say.
+    pub fn bring_next(&mut self) {
+        if self.broken.is_some() {
+            return;
+        }
+        let Some(&(_, len)) = self.asked.front() else { return };
+        while self.arrived.len() < len {
+            let brought = match self.incoming() {
+                Ok(Incoming::Ready) => {
+                    self.mark_writable();
+                    Ok(())
+                }
+                Ok(Incoming::Data(data)) => self.arrive(data),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = brought {
+                self.broken = Some(e);
+                return;
+            }
+        }
+    }
+
     /// Read block `index` into `out`, which is as long as the block. Read in
     /// order, the blocks after it are asked for ahead; a read elsewhere
     /// takes the blocks asked for that it passes over and drops them.
     pub fn fetch(&mut self, index: u64, out: &mut [u8]) -> Result<(), Error> {
+        if let Some(e) = self.broken.take() {
+            return Err(e);
+        }
         let in_order = self.last.is_some_and(|last| last + 1 == index);
         self.last = Some(index);
         if self.asked.iter().any(|&(i, _)| i == index) {
@@ -636,6 +670,9 @@ impl<L: Link> Connection<L> {
     /// End the serving of a package with `message`: [`DONE`], or [`FAILED`]
     /// for one the recovery could not install in rescue.
     pub fn finish_with(&mut self, message: &[u8; 8]) -> Result<(), Error> {
+        if let Some(e) = self.broken.take() {
+            return Err(e);
+        }
         // The computer answers what was asked ahead before it reads the
         // message; once it has, it ends, and a block it is still sending
         // when the stream closes would end it with an error.
@@ -675,6 +712,11 @@ mod tests {
         most_waiting: usize,
         /// The message that ended serving, and the blocks still owed then.
         ended: Option<([u8; 8], usize)>,
+        /// How many blocks it sends before `adb sideload` is stopped.
+        stops_after: Option<usize>,
+        sent: usize,
+        /// The reads the phone made of the cable.
+        reads: usize,
     }
 
     const REMOTE: u32 = 7;
@@ -691,6 +733,9 @@ mod tests {
                 asked: Vec::new(),
                 most_waiting: 0,
                 ended: None,
+                stops_after: None,
+                sent: 0,
+                reads: 0,
             }
         }
 
@@ -704,7 +749,14 @@ mod tests {
             if self.sending {
                 return;
             }
+            if self.stops_after == Some(self.sent) {
+                if self.queue.pop_front().is_some() {
+                    self.say(Packet::new(CLSE, REMOTE, LOCAL_ID, []));
+                }
+                return;
+            }
             if let Some(index) = self.queue.pop_front() {
+                self.sent += 1;
                 let start = index as usize * self.block;
                 let data = self.package[start..(start + self.block).min(self.package.len())].to_vec();
                 self.say(Packet::new(WRTE, REMOTE, LOCAL_ID, data));
@@ -739,6 +791,7 @@ mod tests {
 
     impl Link for Computer {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.reads += 1;
             if self.to_phone.is_empty() {
                 self.pump();
             }
@@ -835,6 +888,43 @@ mod tests {
         let computer = conn.into_link();
         assert_eq!(computer.asked, vec![0, 1, 2, 3]);
         assert_eq!(computer.most_waiting, 1);
+    }
+
+    #[test]
+    fn the_next_block_comes_in_between_reads_so_the_read_finds_it_waiting() {
+        let (mut conn, package, offer) = serving(40, true);
+        for index in 0..offer.blocks() {
+            if index > 1 {
+                assert!(conn.arrived.len() >= offer.block_len(index), "block {index} came in before it was read");
+                let before = conn.link.reads;
+                read(&mut conn, &offer, &package, index);
+                // Asking for the next block ahead may take the computer's
+                // OKAY for the last request, and nothing else.
+                assert!(conn.link.reads - before <= 1, "block {index} read off the cable as it was read");
+            } else {
+                read(&mut conn, &offer, &package, index);
+            }
+            conn.bring_next();
+        }
+        conn.bring_next();
+        conn.finish().unwrap();
+        let computer = conn.into_link();
+        assert_eq!(computer.asked, (0..offer.blocks()).collect::<Vec<_>>(), "each block once, in order");
+        assert_eq!(computer.ended, Some((*DONE, 0)));
+    }
+
+    #[test]
+    fn what_goes_wrong_between_reads_is_said_by_the_next_read() {
+        let (mut conn, package, offer) = serving(40, true);
+        conn.link.stops_after = Some(3);
+        for index in 0..3 {
+            read(&mut conn, &offer, &package, index);
+        }
+        conn.bring_next();
+        conn.bring_next();
+        assert!(matches!(conn.broken, Some(Error::Closed)), "kept, not lost");
+        let mut out = vec![0; offer.block_len(3)];
+        assert!(matches!(conn.fetch(3, &mut out), Err(Error::Closed)));
     }
 
     #[test]
