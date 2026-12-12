@@ -14,6 +14,7 @@ pub mod ota;
 pub mod package;
 pub mod script;
 pub mod signature;
+pub mod timeline;
 pub mod upgrade;
 pub mod wipe;
 

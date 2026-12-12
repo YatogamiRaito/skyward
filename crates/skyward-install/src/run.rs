@@ -15,6 +15,7 @@ use crate::ota::{self, Log, Status};
 use crate::package::{self, Build, Package, Phone, Update};
 use crate::script::{self, Bar, Request};
 use crate::signature::{self, Verdict};
+use crate::timeline;
 use crate::{Command, Event, Failure, Options, Outcome, Reflash, Refusal, Stage, ENGINE_LOG, SCRIPT_LOG};
 use anyhow::{anyhow, bail, ensure, Context as _, Result};
 use skyward_sys::worker::{Teller, Worker};
@@ -430,6 +431,45 @@ fn conclude(done: Done, served: Result<Option<Fault>>, origin: Origin) -> Outcom
 /// Install the package being served, `size` bytes; `file_name` is the name
 /// of its file, where it is one on the phone.
 fn install<S>(ctx: &mut Context, mount: &Mount<S>, size: u64, file_name: Option<&str>) -> Result<Done> {
+    // Installing waits on the cable or the storage in turns, a few times for
+    // each block of the package; with the CPUs at the system's own speeds
+    // and idle cores powered down, each wait wakes slowly. They run flat out
+    // until it ends, and go back to as they were then.
+    let boost = skyward_sys::cpu::Boost::start();
+    let _ = kmsg(&format!("install: CPUs for the install: {}", if boost.done.is_empty() { "as they were".into() } else { boost.done.join(", ") }));
+    let origin = match ctx.origin {
+        Origin::Computer => "computer",
+        Origin::File => "file",
+        Origin::Asked { .. } => "asked",
+    };
+    let recorder = timeline::Recorder::start(mount.fetched(), size, origin, boost.done.clone());
+    if let Err(e) = &recorder {
+        let _ = kmsg(&format!("install: no timeline: {e:#}"));
+    }
+    let done = install_served(ctx, mount, size, file_name);
+    if let Ok(recorder) = recorder {
+        let outcome = match &done {
+            Ok(Done::Decided(o)) => format!("{o:?}"),
+            Ok(Done::Engine(code)) => format!("update_engine failed with {code}"),
+            Ok(Done::Script { code, .. }) => format!("script ended with {code}"),
+            Ok(Done::Error(e)) | Err(e) => format!("error: {e:#}"),
+        };
+        match recorder.finish(&outcome) {
+            Ok((path, summary)) => {
+                let _ = kmsg(&format!("install: {summary}; timeline in {}", path.display()));
+            }
+            Err(e) => {
+                let _ = kmsg(&format!("install: {e:#}"));
+            }
+        }
+    }
+    drop(boost);
+    done
+}
+
+/// Install the package being served, now that the CPUs and the timeline
+/// are set up for it.
+fn install_served<S>(ctx: &mut Context, mount: &Mount<S>, size: u64, file_name: Option<&str>) -> Result<Done> {
     let file = File::open(fuse::PACKAGE).context("open the package")?;
     let package = package::identify(BufReader::with_capacity(1 << 16, file))?;
     let _ = kmsg(&format!("install: {}", describe(&package)));

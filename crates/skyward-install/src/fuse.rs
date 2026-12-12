@@ -15,7 +15,9 @@ use std::fs::File;
 use std::mem::size_of;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 use zerocopy::{FromBytes, IntoBytes};
 
 pub const MOUNT_POINT: &str = "/sideload";
@@ -166,6 +168,44 @@ impl Followed {
     }
 }
 
+/// How fetching the package's blocks has gone so far, kept where another
+/// thread can read it while the package is served: how many blocks came,
+/// how many bytes they held, and how long the fetches took all told, the
+/// time reads waited on where the package is.
+#[derive(Clone, Default)]
+pub struct Fetched(Arc<FetchedCounts>);
+
+#[derive(Default)]
+struct FetchedCounts {
+    blocks: AtomicU64,
+    bytes: AtomicU64,
+    nanos: AtomicU64,
+}
+
+/// What [`Fetched`] holds at one moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FetchedNow {
+    pub blocks: u64,
+    pub bytes: u64,
+    pub waited_ms: u64,
+}
+
+impl Fetched {
+    fn add(&self, bytes: usize, nanos: u64) {
+        self.0.blocks.fetch_add(1, Ordering::Relaxed);
+        self.0.bytes.fetch_add(bytes as u64, Ordering::Relaxed);
+        self.0.nanos.fetch_add(nanos, Ordering::Relaxed);
+    }
+
+    pub fn now(&self) -> FetchedNow {
+        FetchedNow {
+            blocks: self.0.blocks.load(Ordering::Relaxed),
+            bytes: self.0.bytes.load(Ordering::Relaxed),
+            waited_ms: self.0.nanos.load(Ordering::Relaxed) / 1_000_000,
+        }
+    }
+}
+
 /// The filesystem's state: the package's blocks as served so far.
 pub struct Server {
     offer: Offer,
@@ -177,6 +217,7 @@ pub struct Server {
     /// Every read after a fault fails too.
     fault: Option<Fault>,
     followed: Followed,
+    fetched: Fetched,
 }
 
 impl Server {
@@ -188,7 +229,13 @@ impl Server {
             block: vec![0; offer.block_size as usize],
             fault: None,
             followed: Followed::new(offer),
+            fetched: Fetched::default(),
         }
+    }
+
+    /// How fetching has gone, for another thread to ask after.
+    pub fn fetched(&self) -> Fetched {
+        self.fetched.clone()
     }
 
     /// The part of the package whose reading is followed, for another
@@ -315,7 +362,9 @@ impl Server {
         let len = self.offer.block_len(index);
         self.block[len..].fill(0);
         if len > 0 {
+            let started = Instant::now();
             fetch(index, &mut self.block[..len]).map_err(Fault::Transfer)?;
+            self.fetched.add(len, started.elapsed().as_nanos() as u64);
             let hash: [u8; 32] = Sha256::digest(&self.block).into();
             let seen = &mut self.hashes[index as usize];
             if seen.is_some_and(|h| h != hash) {
@@ -346,7 +395,7 @@ pub use device::{mount, Mount, Mounted};
 
 #[cfg(target_os = "android")]
 mod device {
-    use super::{Fault, Followed, Handled, Server, Source, EXIT, MOUNT_POINT};
+    use super::{Fault, Fetched, Followed, Handled, Server, Source, EXIT, MOUNT_POINT};
     use crate::adb::Offer;
     use anyhow::{Context, Result};
     use std::ffi::CString;
@@ -371,6 +420,7 @@ mod device {
     pub struct Mount<S> {
         thread: JoinHandle<(S, Result<Option<Fault>>)>,
         followed: Followed,
+        fetched: Fetched,
     }
 
     /// Mount the package `offer` describes at /sideload, read-only.
@@ -408,6 +458,7 @@ mod device {
         pub fn serve<S: Source + Send + 'static>(self, source: S) -> Mount<S> {
             let mut server = Server::new(self.offer);
             let followed = server.followed();
+            let fetched = server.fetched();
             let thread = thread::Builder::new()
                 .name("sideload-fuse".into())
                 .spawn(move || {
@@ -416,7 +467,7 @@ mod device {
                     (source, result.map(|()| server.fault().cloned()))
                 })
                 .expect("the FUSE thread starts");
-            Mount { thread, followed }
+            Mount { thread, followed, fetched }
         }
     }
 
@@ -461,6 +512,11 @@ mod device {
         /// How many bytes of the part followed reads have reached.
         pub fn followed(&self) -> u64 {
             self.followed.read()
+        }
+
+        /// How fetching the package's blocks has gone so far.
+        pub fn fetched(&self) -> Fetched {
+            self.fetched.clone()
         }
 
         /// Stop serving and unmount. The source always comes back; the
@@ -714,6 +770,25 @@ mod tests {
         through.seek(SeekFrom::End(-64)).unwrap();
         through.read_exact(&mut chunk[..64]).unwrap();
         assert_eq!(followed.read(), update.payload_size);
+    }
+
+    #[test]
+    fn each_block_fetched_is_counted_once_with_its_bytes() {
+        let package = package();
+        let mut server = server_for(&package);
+        let fetched = server.fetched();
+        let block = u64::from(server.offer.block_size);
+        let mut fetch = |index: u64, out: &mut [u8]| {
+            let start = (index * block) as usize;
+            out.copy_from_slice(&package[start..start + out.len()]);
+            Ok(())
+        };
+        server.handle(&read_request(0, 100), &mut fetch).unwrap();
+        server.handle(&read_request(100, 100), &mut fetch).unwrap();
+        assert_eq!(fetched.now().blocks, 1, "a read of the block held fetches nothing");
+        server.handle(&read_request(block, 10), &mut fetch).unwrap();
+        let now = fetched.now();
+        assert_eq!((now.blocks, now.bytes), (2, block + server.offer.block_len(1) as u64));
     }
 
     #[test]
