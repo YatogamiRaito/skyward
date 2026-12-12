@@ -15,6 +15,8 @@ pub mod package;
 pub mod script;
 pub mod signature;
 pub mod timeline;
+#[cfg(test)]
+mod testzip;
 pub mod upgrade;
 pub mod wipe;
 

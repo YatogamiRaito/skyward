@@ -462,10 +462,25 @@ fn conclude(done: Done, served: Result<Option<Fault>>, origin: Origin) -> Outcom
 /// Install the package being served, `size` bytes; `file_name` is the name
 /// of its file, where it is one on the phone.
 fn install<S>(ctx: &mut Context, mount: &Mount<S>, size: u64, file_name: Option<&str>) -> Result<Done> {
+    let served = Instant::now();
     ctx.pace = Pace::Ready { fetched: mount.fetched(), size };
     let done = install_served(ctx, mount, size, file_name);
     // The CPUs go back to as they were once the timeline is kept.
-    let Pace::Running { boost, recorder } = std::mem::take(&mut ctx.pace) else { return done };
+    let (boost, recorder) = match std::mem::take(&mut ctx.pace) {
+        Pace::Running { boost, recorder } => (boost, recorder),
+        // Over before installing began: no timeline, but what looking at
+        // the package took, which may be much.
+        Pace::Ready { fetched, .. } => {
+            let now = fetched.now();
+            let _ = kmsg(&format!(
+                "install: over before installing began, {:.1} s after the package came, {} MB of it read",
+                served.elapsed().as_secs_f64(),
+                now.bytes / 1_000_000
+            ));
+            return done;
+        }
+        Pace::Off => return done,
+    };
     if let Some(recorder) = recorder {
         let outcome = match &done {
             Ok(Done::Decided(o)) => format!("{o:?}"),

@@ -706,14 +706,23 @@ impl<L: Link> Connection<L> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Seek, SeekFrom};
 
     /// The computer's adb serving a package with `adb sideload`, as the
     /// phone sees it over USB: it answers each block asked for in the
     /// order asked, sends the next block only once the phone has taken the
     /// last one, and gives up on a block past the package's end.
     struct Computer {
-        package: Vec<u8>,
+        /// The package's bytes from an offset, and its size.
+        package: Box<dyn FnMut(u64, usize) -> Vec<u8>>,
+        size: u64,
         block: usize,
+        /// Where set, what the computer's adb sends is cut anywhere, as its
+        /// server reads it off a socket: parts of blocks, or the end of one
+        /// with the start of the next, the cuts drawn from this.
+        cuts: Option<Lcg>,
+        /// What it has to send, cut that way.
+        owed: VecDeque<u8>,
         from_phone: Vec<u8>,
         to_phone: Vec<u8>,
         /// Blocks asked for and not sent yet.
@@ -733,11 +742,72 @@ mod tests {
 
     const REMOTE: u32 = 7;
 
+    /// Numbers that look drawn at random, the same each run.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 33
+        }
+    }
+
+    /// The package served over sideload, read the way the FUSE server
+    /// reads it: a block at a time, the last one kept, and the next block
+    /// taken in after each read.
+    struct Sideloaded {
+        conn: Connection<Computer>,
+        offer: Offer,
+        block: Vec<u8>,
+        current: Option<u64>,
+        at: u64,
+    }
+
+    impl Read for Sideloaded {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.at >= self.offer.size || buf.is_empty() {
+                return Ok(0);
+            }
+            let size = u64::from(self.offer.block_size);
+            let index = self.at / size;
+            if self.current != Some(index) {
+                let len = self.offer.block_len(index);
+                self.conn.fetch(index, &mut self.block[..len]).map_err(|e| io::Error::other(e.to_string()))?;
+                self.current = Some(index);
+            }
+            let within = (self.at % size) as usize;
+            let n = buf.len().min(self.offer.block_len(index) - within);
+            buf[..n].copy_from_slice(&self.block[within..within + n]);
+            self.at += n as u64;
+            self.conn.bring_next();
+            Ok(n)
+        }
+    }
+
+    impl Seek for Sideloaded {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.at = match pos {
+                SeekFrom::Start(at) => at,
+                SeekFrom::End(by) => self.offer.size.checked_add_signed(by).ok_or_else(|| io::Error::other("before the start"))?,
+                SeekFrom::Current(by) => self.at.checked_add_signed(by).ok_or_else(|| io::Error::other("before the start"))?,
+            };
+            Ok(self.at)
+        }
+    }
+
     impl Computer {
         fn new(package: Vec<u8>, block: usize) -> Computer {
+            let size = package.len() as u64;
+            Computer::from(Box::new(move |at, len| package[at as usize..at as usize + len].to_vec()), size, block)
+        }
+
+        fn from(package: Box<dyn FnMut(u64, usize) -> Vec<u8>>, size: u64, block: usize) -> Computer {
             Computer {
                 package,
+                size,
                 block,
+                cuts: None,
+                owed: VecDeque::new(),
                 from_phone: Vec::new(),
                 to_phone: Vec::new(),
                 queue: VecDeque::new(),
@@ -767,10 +837,26 @@ mod tests {
                 }
                 return;
             }
+            if let Some(cuts) = self.cuts.as_mut() {
+                while let Some(index) = self.queue.pop_front() {
+                    self.sent += 1;
+                    let start = index * self.block as u64;
+                    let len = (self.size - start).min(self.block as u64) as usize;
+                    self.owed.extend((self.package)(start, len));
+                }
+                if !self.owed.is_empty() {
+                    let n = (1 + cuts.next() as usize % (2 * self.block)).min(self.owed.len());
+                    let data: Vec<u8> = self.owed.drain(..n).collect();
+                    self.say(Packet::new(WRTE, REMOTE, LOCAL_ID, data));
+                    self.sending = true;
+                }
+                return;
+            }
             if let Some(index) = self.queue.pop_front() {
                 self.sent += 1;
-                let start = index as usize * self.block;
-                let data = self.package[start..(start + self.block).min(self.package.len())].to_vec();
+                let start = index * self.block as u64;
+                let len = (self.size - start).min(self.block as u64) as usize;
+                let data = (self.package)(start, len);
                 self.say(Packet::new(WRTE, REMOTE, LOCAL_ID, data));
                 self.sending = true;
             }
@@ -782,11 +868,11 @@ mod tests {
                     self.say(Packet::new(OKAY, REMOTE, LOCAL_ID, []));
                     match p.payload.as_slice() {
                         m if m == DONE || m == FAILED => {
-                            self.ended = Some((m.try_into().unwrap(), self.queue.len() + usize::from(self.sending)));
+                            self.ended = Some((m.try_into().unwrap(), self.queue.len() + usize::from(self.sending) + self.owed.len()));
                         }
                         asked => {
                             let index: u64 = std::str::from_utf8(asked).unwrap().parse().unwrap();
-                            let blocks = self.package.len().div_ceil(self.block) as u64;
+                            let blocks = self.size.div_ceil(self.block as u64);
                             assert!(index < blocks, "block {index} of {blocks}: the computer gives up");
                             assert!(self.ended.is_none(), "asked for block {index} after the end");
                             self.asked.push(index);
@@ -940,6 +1026,74 @@ mod tests {
         assert!(matches!(conn.broken, Some(Error::Closed)), "kept, not lost");
         let mut out = vec![0; offer.block_len(3)];
         assert!(matches!(conn.fetch(3, &mut out), Err(Error::Closed)));
+    }
+
+    #[test]
+    fn reads_in_any_order_with_the_computer_cutting_what_it_sends_anywhere_get_the_right_bytes() {
+        for seed in 1..=6u64 {
+            let (mut conn, package, offer) = serving(97, true);
+            let mut draw = Lcg(seed);
+            if seed.is_multiple_of(2) {
+                conn.link.cuts = Some(Lcg(seed * 7));
+            }
+            let blocks = offer.blocks();
+            let mut index = 0;
+            for _ in 0..1500 {
+                index = match draw.next() % 10 {
+                    0..=5 => (index + 1) % blocks,
+                    6 => draw.next() % blocks,
+                    7 => index.saturating_sub(1 + draw.next() % 3),
+                    8 => index,
+                    _ => blocks - 1 - draw.next() % 3,
+                };
+                read(&mut conn, &offer, &package, index);
+                if !draw.next().is_multiple_of(3) {
+                    conn.bring_next();
+                }
+            }
+            conn.finish().unwrap();
+            assert_eq!(conn.into_link().ended, Some((*DONE, 0)), "seed {seed}: nothing owed when serving ended");
+        }
+    }
+
+    #[test]
+    fn a_zip64_release_zip_of_5_gib_is_told_and_its_script_read_over_sideload() {
+        use crate::package::{identify, Package, UPDATE_BINARY};
+        let script = b"#!/sbin/sh\nexit 0\n";
+        let (size, block) = (crate::testzip::release_zip(script).len, 65536);
+        let computer = |cuts| {
+            let mut zip = crate::testzip::release_zip(script);
+            let mut c = Computer::from(
+                Box::new(move |at, len| {
+                    let mut v = vec![0; len];
+                    zip.seek(SeekFrom::Start(at)).unwrap();
+                    zip.read_exact(&mut v).unwrap();
+                    v
+                }),
+                size,
+                block,
+            );
+            c.cuts = cuts;
+            c
+        };
+        for cuts in [None, Some(Lcg(3))] {
+            let offer = Offer { size, block_size: block as u32 };
+            let mut conn = Connection::new(computer(cuts), Vec::new());
+            conn.stream = Some(Stream { remote: REMOTE, writable: true });
+            conn.offer = Some(offer);
+            let mut zip = Sideloaded { conn, offer, block: vec![0; block], current: None, at: 0 };
+            assert_eq!(identify(&mut zip).unwrap(), Package::Script);
+            zip.seek(SeekFrom::Start(0)).unwrap();
+            let mut archive = zip::ZipArchive::new(zip).unwrap();
+            let mut got = Vec::new();
+            archive.by_name(UPDATE_BINARY).unwrap().read_to_end(&mut got).unwrap();
+            assert_eq!(got, script, "the script past 4 GiB, its checksum checked");
+            let mut zip = archive.into_inner();
+            zip.conn.finish().unwrap();
+            let computer = zip.conn.into_link();
+            assert_eq!(computer.ended, Some((*DONE, 0)));
+            assert!(computer.asked.len() < 64, "only the zip's ends were asked for: {} blocks", computer.asked.len());
+        }
     }
 
     #[test]

@@ -2486,7 +2486,7 @@ dependencies = [
  "skyward-vab",
  "tempfile",
  "ureq",
- "zip 8.6.0",
+ "zip",
  "zstd",
 ]
 
@@ -2620,7 +2620,7 @@ dependencies = [
  "tempfile",
  "x509-cert",
  "zerocopy",
- "zip 8.6.0",
+ "zip",
  "zstd",
 ]
 
@@ -2772,7 +2772,7 @@ dependencies = [
  "skyward-vab",
  "tempfile",
  "toml",
- "zip 8.6.0",
+ "zip",
 ]
 
 [[package]]
@@ -3129,12 +3129,6 @@ checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "typed-path"
-version = "0.12.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e28f89b80c87b8fb0cf04ab448d5dd0dd0ade2f8891bae878de66a75a28600e"
-
-[[package]]
-name = "typed-path"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
@@ -3194,7 +3188,7 @@ dependencies = [
  "thiserror",
  "ureq",
  "zerocopy",
- "zip 9.1.0",
+ "zip",
  "zstd",
 ]
 
@@ -3632,19 +3626,6 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "8.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d04a6b5381502aa6087c94c669499eb1602eb9c5e8198e534de571f7154809b"
-dependencies = [
- "crc32fast",
- "flate2",
- "indexmap",
- "memchr",
- "typed-path 0.12.3",
-]
-
-[[package]]
-name = "zip"
 version = "9.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2886b00003a72c4ccee3f42cfc34908d33b2508a74d827dc2a4244706475c704"
@@ -3655,7 +3636,7 @@ dependencies = [
  "indexmap",
  "memchr",
  "nix 0.31.3",
- "typed-path 0.13.0",
+ "typed-path",
  "windows-sys 0.61.2",
 ]
 

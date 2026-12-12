@@ -254,7 +254,11 @@ fn unzip(request: &Request, io: &mut Io) -> Result<i32, String> {
     }
     let (mut totals, mut bad, mut overwrite) = (Totals::default(), 0, request.overwrite);
     for index in 0..zip.len() {
-        let name = zip.name_for_index(index).ok_or_else(|| format!("couldn't read file {index} of {shown}"))?.to_string();
+        let name = zip
+            .name_for_index(index)
+            .ok_or_else(|| format!("couldn't read file {index} of {shown}"))?
+            .map_err(|e| format!("couldn't read the name of file {index} of {shown}: {e}"))?
+            .to_string();
         if !request.takes(&name) {
             continue;
         }
