@@ -43,6 +43,9 @@ pub struct Sample {
     /// Blocks brought ahead of the reads and then not read.
     pub dropped_blocks: u64,
     pub dropped_bytes: u64,
+    /// How long blocks took to come in between reads, while the package's
+    /// reader worked: the cable's time that reads did not wait for.
+    pub brought_ms: u64,
     /// What the phone's storage has written since the install began.
     pub disk_written_bytes: u64,
     /// Each CPU cluster's frequency, in kHz, by its policy.
@@ -64,6 +67,7 @@ struct Timeline<'a> {
     fetched_bytes: u64,
     fetch_wait_ms: u64,
     dropped_bytes: u64,
+    brought_ms: u64,
     disk_written_bytes: u64,
     /// The package's bytes per second over the whole install, in MB/s.
     fetched_mb_per_s: f64,
@@ -121,8 +125,8 @@ impl Recorder {
         let samples = self.thread.join().unwrap_or_default();
         let total_ms = self.started.elapsed().as_millis() as u64;
         let last = samples.last().cloned();
-        let (fetched_bytes, fetch_wait_ms, dropped_bytes, disk_written_bytes) =
-            last.map_or((0, 0, 0, 0), |s| (s.fetched_bytes, s.fetch_wait_ms, s.dropped_bytes, s.disk_written_bytes));
+        let (fetched_bytes, fetch_wait_ms, dropped_bytes, brought_ms, disk_written_bytes) =
+            last.map_or((0, 0, 0, 0, 0), |s| (s.fetched_bytes, s.fetch_wait_ms, s.dropped_bytes, s.brought_ms, s.disk_written_bytes));
         let timeline = Timeline {
             version: 1,
             started_unix_ms: self.started_unix_ms,
@@ -134,6 +138,7 @@ impl Recorder {
             fetched_bytes,
             fetch_wait_ms,
             dropped_bytes,
+            brought_ms,
             disk_written_bytes,
             fetched_mb_per_s: mb_per_s(fetched_bytes, total_ms),
             samples: &samples,
@@ -153,6 +158,7 @@ fn sample(at: Duration, fetched: FetchedNow, disk_written_bytes: u64, cpu_khz: V
         fetch_wait_ms: fetched.waited_ms,
         dropped_blocks: fetched.dropped_blocks,
         dropped_bytes: fetched.dropped_bytes,
+        brought_ms: fetched.brought_ms,
         disk_written_bytes,
         cpu_khz,
     }
@@ -180,12 +186,13 @@ fn mb_per_s(bytes: u64, ms: u64) -> f64 {
 /// One line for the kernel log.
 fn summary(t: &Timeline) -> String {
     format!(
-        "{} MB of the package in {:.1} s ({:.2} MB/s), reads waited {:.1} s for it, {} MB brought ahead went unread, the storage wrote {} MB",
+        "{} MB of the package in {:.1} s ({:.2} MB/s), reads waited {:.1} s for it and {:.1} s more of it came in between reads, {:.1} MB brought ahead went unread, the storage wrote {} MB",
         t.fetched_bytes / 1_000_000,
         t.total_ms as f64 / 1e3,
         t.fetched_mb_per_s,
         t.fetch_wait_ms as f64 / 1e3,
-        t.dropped_bytes / 1_000_000,
+        t.brought_ms as f64 / 1e3,
+        t.dropped_bytes as f64 / 1e6,
         t.disk_written_bytes / 1_000_000
     )
 }
@@ -284,7 +291,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let (missing, place) = (root.join("cache/recovery"), root.join("metadata/skyward"));
         fs::create_dir_all(&place).unwrap();
-        let samples = vec![sample(Duration::from_secs(4), FetchedNow { blocks: 2, bytes: 8_000_000, waited_ms: 1500, dropped_blocks: 1, dropped_bytes: 3_000_000 }, 9_000_000, vec![("policy0".into(), 1_804_800)])];
+        let samples = vec![sample(Duration::from_secs(4), FetchedNow { blocks: 2, bytes: 8_000_000, waited_ms: 1500, dropped_blocks: 1, dropped_bytes: 3_000_000, brought_ms: 2500 }, 9_000_000, vec![("policy0".into(), 1_804_800)])];
         let t = Timeline {
             version: 1,
             started_unix_ms: 1,
@@ -296,6 +303,7 @@ mod tests {
             fetched_bytes: 8_000_000,
             fetch_wait_ms: 1500,
             dropped_bytes: 3_000_000,
+            brought_ms: 2500,
             disk_written_bytes: 9_000_000,
             fetched_mb_per_s: mb_per_s(8_000_000, 4000),
             samples: &samples,
@@ -307,8 +315,9 @@ mod tests {
         assert_eq!(read["fetched_mb_per_s"], 2.0);
         assert_eq!(read["samples"][0]["cpu_khz"][0][1], 1_804_800);
         assert_eq!(read["samples"][0]["dropped_bytes"], 3_000_000);
+        assert_eq!(read["brought_ms"], 2500);
         assert!(!place.join(format!("{FILE}.new")).exists());
-        assert_eq!(summary(&t), "8 MB of the package in 4.0 s (2.00 MB/s), reads waited 1.5 s for it, 3 MB brought ahead went unread, the storage wrote 9 MB");
+        assert_eq!(summary(&t), "8 MB of the package in 4.0 s (2.00 MB/s), reads waited 1.5 s for it and 2.5 s more of it came in between reads, 3.0 MB brought ahead went unread, the storage wrote 9 MB");
         assert!(keep_file(&[&missing], &json).is_err(), "nowhere to keep it is an error to log");
         fs::remove_dir_all(&root).unwrap();
     }

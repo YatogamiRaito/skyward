@@ -198,6 +198,7 @@ struct FetchedCounts {
     nanos: AtomicU64,
     dropped_blocks: AtomicU64,
     dropped_bytes: AtomicU64,
+    brought_nanos: AtomicU64,
 }
 
 /// What [`Fetched`] holds at one moment.
@@ -210,6 +211,9 @@ pub struct FetchedNow {
     /// ahead cost.
     pub dropped_blocks: u64,
     pub dropped_bytes: u64,
+    /// How long blocks took to come in between reads, while the reader
+    /// worked: time the cable took that reads did not wait for.
+    pub brought_ms: u64,
 }
 
 impl Fetched {
@@ -225,6 +229,11 @@ impl Fetched {
         self.0.dropped_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
     }
 
+    /// Count `nanos` spent bringing a block in between reads.
+    pub fn brought(&self, nanos: u64) {
+        self.0.brought_nanos.fetch_add(nanos, Ordering::Relaxed);
+    }
+
     pub fn now(&self) -> FetchedNow {
         FetchedNow {
             blocks: self.0.blocks.load(Ordering::Relaxed),
@@ -232,6 +241,7 @@ impl Fetched {
             waited_ms: self.0.nanos.load(Ordering::Relaxed) / 1_000_000,
             dropped_blocks: self.0.dropped_blocks.load(Ordering::Relaxed),
             dropped_bytes: self.0.dropped_bytes.load(Ordering::Relaxed),
+            brought_ms: self.0.brought_nanos.load(Ordering::Relaxed) / 1_000_000,
         }
     }
 
@@ -244,6 +254,7 @@ impl Fetched {
             waited_ms: now.waited_ms.saturating_sub(before.waited_ms),
             dropped_blocks: now.dropped_blocks - before.dropped_blocks,
             dropped_bytes: now.dropped_bytes - before.dropped_bytes,
+            brought_ms: now.brought_ms.saturating_sub(before.brought_ms),
         }
     }
 }

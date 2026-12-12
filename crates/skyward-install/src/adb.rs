@@ -340,7 +340,8 @@ pub struct Connection<L> {
     arrived: Vec<u8>,
     /// The block read last, to tell a package read in order.
     last: Option<u64>,
-    /// Where the blocks asked for and not read are counted.
+    /// Where the blocks asked for and not read, and the time blocks took to
+    /// come in between reads, are counted.
     dropped: Option<crate::fuse::Fetched>,
     /// What went wrong while a block was brought in between reads, for the
     /// next read to say.
@@ -620,6 +621,17 @@ impl<L: Link> Connection<L> {
             return;
         }
         let Some(&(_, len)) = self.asked.front() else { return };
+        let started = std::time::Instant::now();
+        if let Some(counts) = &self.dropped {
+            let counts = counts.clone();
+            self.bring(len);
+            counts.brought(started.elapsed().as_nanos() as u64);
+        } else {
+            self.bring(len);
+        }
+    }
+
+    fn bring(&mut self, len: usize) {
         while self.arrived.len() < len {
             let brought = match self.incoming() {
                 Ok(Incoming::Ready) => {
@@ -893,6 +905,8 @@ mod tests {
     #[test]
     fn the_next_block_comes_in_between_reads_so_the_read_finds_it_waiting() {
         let (mut conn, package, offer) = serving(40, true);
+        let counts = crate::fuse::Fetched::default();
+        conn.count_dropped(counts.clone());
         for index in 0..offer.blocks() {
             if index > 1 {
                 assert!(conn.arrived.len() >= offer.block_len(index), "block {index} came in before it was read");
@@ -911,6 +925,7 @@ mod tests {
         let computer = conn.into_link();
         assert_eq!(computer.asked, (0..offer.blocks()).collect::<Vec<_>>(), "each block once, in order");
         assert_eq!(computer.ended, Some((*DONE, 0)));
+        assert_eq!(counts.now().dropped_blocks, 0, "nothing brought in went unread");
     }
 
     #[test]
