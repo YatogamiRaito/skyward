@@ -195,6 +195,28 @@ impl App {
         self.open(Screen::Installing);
     }
 
+    /// ADB sideload, asked for from the menu or by a program on the
+    /// recovery socket: the installing page opens, waiting for the
+    /// computer. While another install is under way the page says so, and
+    /// none starts.
+    pub fn sideload_asked(&mut self, now: u64) -> Option<Vec<Effect>> {
+        match self.state.install {
+            Install::Idle | Install::Finished { .. } => {
+                self.begin_install(Install::Starting, Source::Computer, None);
+                if self.screen() == Screen::Installing {
+                    self.refresh();
+                } else {
+                    self.open(Screen::Installing);
+                }
+                Some(vec![Effect::Sideload])
+            }
+            _ => {
+                self.say(self.state.lang.pick(INSTALL_UNFINISHED), now);
+                None
+            }
+        }
+    }
+
     /// Start an install from `source` afresh, of the file named `name` when
     /// it is one on the phone: nothing the last install showed stays.
     pub(super) fn begin_install(&mut self, install: Install, source: Source, name: Option<String>) {
@@ -340,6 +362,19 @@ mod tests {
         assert_eq!(app.screen(), Screen::Installing, "the image install takes it from here: the partition, then a swipe");
         app.set_kernel_way_back(None);
         assert!(app.state.kernel_way_back.is_none());
+    }
+
+    #[test]
+    fn a_program_asking_for_sideload_opens_it_from_any_page_and_not_over_an_install() {
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        assert_eq!(app.sideload_asked(0), Some(vec![Effect::Sideload]));
+        assert_eq!(app.screen(), Screen::Installing);
+        assert_eq!(app.state.install, Install::Starting);
+        assert_eq!(app.state.source, Source::Computer);
+        assert_eq!(app.sideload_asked(0), None, "no second installer while the first runs");
+        assert_eq!(app.state.install, Install::Starting, "the one under way is left as it is");
+        app.install(Event::Finished(Outcome::Cancelled), 0);
+        assert_eq!(app.sideload_asked(0), Some(vec![Effect::Sideload]), "once it has ended, sideload may start again");
     }
 
     #[test]

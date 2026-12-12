@@ -117,18 +117,11 @@ impl App {
             }
             Action::Confirm(_) => self.say(l.pick(texts::toast::SLIDE_RIGHT), now),
             Action::Slider(_) | Action::Pattern => {}
-            Action::Sideload => match self.state.install {
-                Install::Idle | Install::Finished { .. } => {
-                    self.begin_install(Install::Starting, Source::Computer, None);
-                    if self.screen() == Screen::Installing {
-                        self.refresh();
-                    } else {
-                        self.open(Screen::Installing);
-                    }
-                    return vec![Effect::Sideload];
+            Action::Sideload => {
+                if let Some(effects) = self.sideload_asked(now) {
+                    return effects;
                 }
-                _ => self.say(l.pick(INSTALL_UNFINISHED), now),
-            },
+            }
             Action::FlashPartition(k) => {
                 if let Install::Choosing(choice) = &mut self.state.install {
                     choice.partition = k;

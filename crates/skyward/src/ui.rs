@@ -23,7 +23,7 @@ use skyward_crypto::data::{Closed, Opened};
 use skyward_install::asked::{self, Needs};
 use skyward_install::{Detach, Installer, Options};
 use skyward_sys::bcb::{self, Work, REFORMATS};
-use skyward_sys::control::{Control, Request};
+use skyward_sys::control::{Call, Control, Request};
 use skyward_sys::Power;
 use skyward_files::Ownership;
 use skyward_block::usb::{self, Drive};
@@ -894,7 +894,7 @@ enum Incoming {
     /// The page shown first, which may ask for work as it shows.
     Arrived,
     Input(Event),
-    Asked(Request),
+    Asked(Call),
     Drive(Option<UsbDrive>),
 }
 
@@ -2578,10 +2578,14 @@ impl Pages<'_> {
     /// turn comes, and touches and keys. What the pages ask for is done in
     /// the order they ask.
     fn take_in(&mut self, drive_told: Option<Option<UsbDrive>>, now: u64) -> Result<()> {
-        let requests = match &self.control {
-            Some(c) => c.requests()?,
-            None => Vec::new(),
+        let (requests, left) = match &self.control {
+            Some(c) => c.requests(),
+            None => (Vec::new(), Vec::new()),
         };
+        // What a program does on the socket never stops the recovery.
+        for why in left {
+            skyward_sys::kmsg(&format!("recovery socket: {why}"))?;
+        }
         let incoming = self
             .arriving
             .take()
@@ -2593,9 +2597,21 @@ impl Pages<'_> {
             let effects = match came {
                 Incoming::Arrived => self.app.arrive(),
                 Incoming::Drive(drive) => self.app.set_usb_drive(drive),
-                Incoming::Asked(asked) => {
-                    skyward_sys::kmsg(&format!("asked on the recovery socket: {asked:?}"))?;
-                    answer(asked, self.fastboot)
+                Incoming::Asked(call) => {
+                    skyward_sys::kmsg(&format!("asked on the recovery socket: {:?}", call.request))?;
+                    match call.request {
+                        // The answer goes out before the port leaves adb for
+                        // sideload, which takes the asking shell with it.
+                        Request::Sideload => {
+                            let (effects, said) = self.sideload_asked(now)?;
+                            skyward_sys::kmsg(&format!("answered on the recovery socket: {said}"))?;
+                            if let Err(e) = call.answer(&said) {
+                                skyward_sys::kmsg(&format!("recovery socket: the program that asked did not hear the answer: {e}"))?;
+                            }
+                            effects
+                        }
+                        request => answer(request, self.fastboot),
+                    }
                 }
                 Incoming::Input(Event::Touch(t, at)) => self.app.touch(t, &self.fonts, at),
                 Incoming::Input(Event::Key(k, true)) => self.app.key(k, now),
@@ -2852,6 +2868,42 @@ impl Pages<'_> {
     /// system has.
     fn systems(&mut self) -> Result<&mut systems::Worker> {
         self.systems_worker.as_mut().context("this phone holds no second system")
+    }
+
+    /// A program in a shell asked to wait for `adb sideload`, as the menu's
+    /// ADB sideload does: the effects that start it, and the answer, `ok`,
+    /// or `busy:` with the work under way it would cross, or `refused:` and
+    /// why. Everything that could still stop it is checked here, as the
+    /// port goes over to sideload once the answer is out and takes the
+    /// asking shell with it.
+    fn sideload_asked(&mut self, now: u64) -> Result<(Vec<Effect>, String)> {
+        if self.sideloading {
+            return Ok((Vec::new(), "ok: waiting for adb sideload already".into()));
+        }
+        let under_way = [
+            (self.fastboot, "fastboot runs"),
+            (self.installer.is_some() || self.pending.is_some(), "an install is under way"),
+            (self.eraser.is_some(), "erasing is under way"),
+            (self.decryptor.is_some(), "the data partition is being opened"),
+            (self.part_worker.is_some(), "work on whole partitions is under way"),
+            (self.worker.is_some() || self.relabeler.is_some(), "work on files is under way"),
+            (self.backuper.is_some(), "a backup or a restore is under way"),
+            (self.merger.is_some(), "an update is being merged"),
+            (self.systems_worker.is_some() || self.switch_asked || self.switched, "the second system's work is under way"),
+            (self.downloader.is_some() || self.skyward_updater.is_some(), "a download is under way"),
+            (self.rescue_leaves.is_some() || self.rescue_erasing, "rescue holds the port"),
+            (self.leave_at.is_some(), "the phone is about to leave the recovery"),
+        ];
+        if let Some((_, what)) = under_way.iter().find(|(busy, _)| *busy) {
+            return Ok((Vec::new(), format!("busy: {what}")));
+        }
+        if !withhold(&mut self.transfer, &mut self.app, now)? {
+            return Ok((Vec::new(), "refused: file transfer keeps internal storage".into()));
+        }
+        Ok(match self.app.sideload_asked(now) {
+            Some(effects) => (effects, "ok".into()),
+            None => (Vec::new(), "busy: an install is under way".into()),
+        })
     }
 
     /// Whether an install may start: none runs, and file transfer has let

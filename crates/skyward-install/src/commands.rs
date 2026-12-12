@@ -3,8 +3,9 @@
 //! the zip the script came in, and zstd, which decompresses it on its way to
 //! the partition; avbctl, which turns off verified boot's checks before a
 //! script writes a system that would not pass them, and resetprop, which
-//! reads the phone's properties and sets them; and unzip, as the stock
-//! recovery's own but pouring out what `-p` takes as it reads it. The
+//! reads the phone's properties and sets them; unzip, as the stock
+//! recovery's own but pouring out what `-p` takes as it reads it; and twrp,
+//! for the `twrp sideload` scripts for TWRP and OrangeFox run. The
 //! ramdisk links each to the recovery service binary, which runs the one it
 //! is started as; and, on a phone that asks for it, reboot. Unlike a copy
 //! of a command a script brings along, built against libraries each phone's
@@ -17,6 +18,7 @@ mod avbctl;
 mod reboot;
 mod resetprop;
 mod sevenzip;
+mod twrp;
 mod unzip;
 mod zstandard;
 
@@ -41,6 +43,7 @@ fn command(name: &OsStr) -> Option<Command> {
         "avbctl" => Some(avbctl::run),
         "reboot" => Some(reboot::run),
         "resetprop" => Some(resetprop::run),
+        "twrp" => Some(twrp::run),
         "unzip" => Some(unzip::run),
         "zstd" => Some(zstandard::run),
         _ => None,
