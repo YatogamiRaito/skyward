@@ -204,6 +204,8 @@ fn main() -> Result<()> {
             for command in paths::COMMANDS {
                 rd.link(command, recovery)?;
             }
+            // `skyward sideload` and the rest of Skyward's command line.
+            rd.link(paths::CLI, recovery)?;
             if device.device.reboot_command {
                 // The stock command is a program of its own; the link takes its place.
                 rd.entries.retain(|e| e.name != paths::REBOOT);

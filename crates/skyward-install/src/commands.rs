@@ -62,6 +62,15 @@ pub fn run(name: &OsStr, args: &[OsString]) -> Option<i32> {
     Some(command(args, &mut Io { input: &mut input, output: &mut output, errors: &mut errors }))
 }
 
+/// `skyward sideload`: leave the recovery waiting for `adb sideload`, as
+/// `twrp sideload` does, and give the status it ends with: 0 once sideload
+/// waits, 2 when the recovery is busy or refuses, 3 when no answer came.
+pub fn sideload() -> i32 {
+    let (stdin, stdout, stderr) = (io::stdin(), io::stdout(), io::stderr());
+    let (mut input, mut output, mut errors) = (stdin.lock(), stdout.lock(), stderr.lock());
+    twrp::sideload(&mut Io { input: &mut input, output: &mut output, errors: &mut errors })
+}
+
 /// Where copying stopped.
 #[derive(Debug)]
 enum Failed {

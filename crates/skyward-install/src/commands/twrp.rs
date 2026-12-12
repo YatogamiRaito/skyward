@@ -38,6 +38,12 @@ pub(super) fn run(args: &[OsString], io: &mut Io) -> i32 {
     run_with(args, io, |request| control::ask(Path::new(control::SOCKET), request))
 }
 
+/// `skyward sideload`: the same request and the same answers, under
+/// Skyward's own name, for scripts written for this recovery.
+pub(super) fn sideload(io: &mut Io) -> i32 {
+    tell("skyward sideload", io, control::ask(Path::new(control::SOCKET), Request::Sideload))
+}
+
 /// Run twrp, asking the recovery with `ask`.
 fn run_with(args: &[OsString], io: &mut Io, ask: impl FnOnce(Request) -> anyhow::Result<Option<String>>) -> i32 {
     let request = match asked(args) {
@@ -47,21 +53,27 @@ fn run_with(args: &[OsString], io: &mut Io, ask: impl FnOnce(Request) -> anyhow:
             return MISUSED;
         }
     };
-    match ask(request) {
+    tell("twrp", io, ask(request))
+}
+
+/// Say what the recovery answered, as `name`, and give the status that
+/// tells it: 0 for yes, 2 for no, 3 for no answer.
+fn tell(name: &str, io: &mut Io, answer: anyhow::Result<Option<String>>) -> i32 {
+    match answer {
         Ok(Some(answer)) if control::accepted(&answer) => {
             let _ = writeln!(io.output, "{answer}");
             DONE
         }
         Ok(Some(answer)) => {
-            let _ = writeln!(io.errors, "twrp: {answer}");
+            let _ = writeln!(io.errors, "{name}: {answer}");
             FAILED
         }
         Ok(None) => {
-            let _ = writeln!(io.errors, "twrp: the recovery gave no answer");
+            let _ = writeln!(io.errors, "{name}: the recovery gave no answer");
             UNKNOWN
         }
         Err(e) => {
-            let _ = writeln!(io.errors, "twrp: {e:#}");
+            let _ = writeln!(io.errors, "{name}: {e:#}");
             UNKNOWN
         }
     }
@@ -94,6 +106,17 @@ mod tests {
     fn a_busy_or_refusing_recovery_fails_with_its_reason() {
         let (code, out, err, _) = twrp(&["sideload"], Ok(Some("busy: an install is under way".into())));
         assert_eq!((code, out.as_str(), err.as_str()), (FAILED, "", "twrp: busy: an install is under way\n"));
+    }
+
+    #[test]
+    fn skyward_sideload_answers_as_twrp_does_under_its_own_name() {
+        let (mut output, mut errors) = (Vec::new(), Vec::new());
+        let mut io = Io { input: &mut std::io::empty(), output: &mut output, errors: &mut errors };
+        assert_eq!(tell("skyward sideload", &mut io, Ok(Some("busy: fastboot runs".into()))), FAILED);
+        assert_eq!(tell("skyward sideload", &mut io, Ok(Some("ok".into()))), DONE);
+        assert_eq!(tell("skyward sideload", &mut io, Ok(None)), UNKNOWN);
+        assert_eq!(String::from_utf8(output).unwrap(), "ok\n");
+        assert_eq!(String::from_utf8(errors).unwrap(), "skyward sideload: busy: fastboot runs\nskyward sideload: the recovery gave no answer\n");
     }
 
     #[test]

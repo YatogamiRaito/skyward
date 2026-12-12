@@ -83,6 +83,11 @@ enum Cmd {
     },
     /// Run as the recovery service (what init starts as /system/bin/recovery).
     Recovery,
+    /// Leave the running recovery waiting for `adb sideload`, as its menu's
+    /// ADB sideload does. Prints `ok`, and ends 0, once sideload waits; ends
+    /// 2 with `busy:` or `refused:` and why, and 3 when the recovery gave
+    /// no answer (read how the phone stands with `adb get-state`).
+    Sideload,
     /// Reboot through init: system, recovery, fastboot, bootloader, edl, or
     /// off.
     Reboot { target: String },
@@ -264,7 +269,15 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Recovery => recovery(),
+        Cmd::Recovery => {
+            // From a shell, with the service running, a second one would
+            // fight it for the panel and the port.
+            if std::env::var_os("ANDROID_SOCKET_recovery").is_none() && skyward_sys::prop("init.svc.recovery").as_deref() == Some("running") {
+                anyhow::bail!("the recovery service runs already; a second one would fight it for the screen and USB");
+            }
+            recovery()
+        }
+        Cmd::Sideload => std::process::exit(skyward_install::commands::sideload()),
         Cmd::Reboot { target } => {
             let p = Power::parse(&target).ok_or_else(|| anyhow!("unknown target {target:?}"))?;
             skyward_sys::power(p)

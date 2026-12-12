@@ -22,6 +22,10 @@ pub mod ramdisk {
     pub const RECOVERY_FSTAB: &str = "system/etc/recovery.fstab";
     /// The reboot command adbd and the shell run.
     pub const REBOOT: &str = "system/bin/reboot";
+    /// Skyward's own command line in a shell on the phone, `skyward
+    /// sideload` among it: a link to the recovery service binary, which
+    /// started by this name reads its arguments as a command line.
+    pub const CLI: &str = "system/bin/skyward";
     /// The SELinux policy init loads in recovery mode.
     pub const SEPOLICY: &str = "sepolicy";
     /// The terminal's monospaced typeface.
@@ -711,7 +715,7 @@ mod tests {
     #[test]
     fn the_commands_sit_beside_the_recovery_service_binary() {
         let folder = |path: &str| Path::new(path).parent().map(Path::to_path_buf);
-        for command in ramdisk::COMMANDS {
+        for command in ramdisk::COMMANDS.iter().chain([&ramdisk::CLI]) {
             assert_eq!(folder(command), folder(ramdisk::RECOVERY), "{command}");
         }
     }
