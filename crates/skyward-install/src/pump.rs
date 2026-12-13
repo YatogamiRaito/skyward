@@ -36,6 +36,26 @@ struct State {
     /// What went wrong on the cable; every read after says it.
     broken: Option<String>,
     stop: bool,
+    /// How the pump went, for the trace.
+    took_wanted: u64,
+    took_ahead: u64,
+    full_waits: u64,
+    full_nanos: u64,
+}
+
+/// Where a pumped sideload's reads are traced, one line each: when, in
+/// ms from the first; the block; whether it was ready; how long the read
+/// waited, in µs; and how many blocks were ready ahead. In memory, gone at
+/// the next start.
+pub const TRACE: &str = "/tmp/skyward-pump-trace.txt";
+
+/// One read, as traced.
+struct Read {
+    at_ms: u64,
+    index: u64,
+    ready: bool,
+    waited_us: u64,
+    ahead: usize,
 }
 
 struct Shared {
@@ -62,6 +82,8 @@ pub struct Pumped<L: Link + Send + 'static> {
     idle: Option<Connection<L>>,
     pump: Option<JoinHandle<Connection<L>>>,
     fetched: Option<Fetched>,
+    started: Option<Instant>,
+    reads: Vec<Read>,
 }
 
 impl<L: Link + Send + 'static> Pumped<L> {
@@ -72,7 +94,37 @@ impl<L: Link + Send + 'static> Pumped<L> {
             idle: Some(conn),
             pump: None,
             fetched: None,
+            started: None,
+            reads: Vec::new(),
         }
+    }
+
+    /// What the reads and the pump did, in a line, with the trace kept in
+    /// [`TRACE`] where it can be written.
+    pub fn summary(&self) -> String {
+        let s = self.shared.lock();
+        let waited: Vec<&Read> = self.reads.iter().filter(|r| !r.ready).collect();
+        let waited_ms: u64 = waited.iter().map(|r| r.waited_us).sum::<u64>() / 1000;
+        let backwards = self.reads.windows(2).filter(|w| w[1].index < w[0].index).count();
+        let jumps = self.reads.windows(2).filter(|w| w[1].index > w[0].index + 1).count();
+        let mut trace = String::with_capacity(self.reads.len() * 24);
+        for r in &self.reads {
+            trace.push_str(&format!("{} {} {} {} {}\n", r.at_ms, r.index, u8::from(r.ready), r.waited_us, r.ahead));
+        }
+        let kept = std::fs::write(TRACE, trace).map_or_else(|e| format!("trace not kept: {e}"), |()| format!("trace in {TRACE}"));
+        format!(
+            "{} reads, {} ready, {} waited {} ms; {} back, {} skipping ahead; the pump took {} wanted and {} ahead, waited full {} times {} ms; {kept}",
+            self.reads.len(),
+            self.reads.len() - waited.len(),
+            waited.len(),
+            waited_ms,
+            backwards,
+            jumps,
+            s.took_wanted,
+            s.took_ahead,
+            s.full_waits,
+            s.full_nanos / 1_000_000,
+        )
     }
 
     /// Stop the pump once what it is bringing has come, and give the
@@ -134,7 +186,13 @@ fn pump<L: Link>(mut conn: Connection<L>, offer: Offer, shared: &Shared, fetched
                         break s.next;
                     }
                 }
+                let full = s.ready.len() >= READY;
+                let waited = Instant::now();
                 s = shared.wait(s);
+                if full {
+                    s.full_waits += 1;
+                    s.full_nanos += waited.elapsed().as_nanos() as u64;
+                }
             }
         };
         let mut block = vec![0; offer.block_len(index)];
@@ -151,6 +209,11 @@ fn pump<L: Link>(mut conn: Connection<L>, offer: Offer, shared: &Shared, fetched
         let mut s = shared.lock();
         match got {
             Ok(()) => {
+                if s.want == Some(index) {
+                    s.took_wanted += 1;
+                } else {
+                    s.took_ahead += 1;
+                }
                 s.ready.insert(index, block);
                 s.next = index + 1;
             }
@@ -164,10 +227,21 @@ fn pump<L: Link>(mut conn: Connection<L>, offer: Offer, shared: &Shared, fetched
 impl<L: Link + Send + 'static> Source for Pumped<L> {
     fn read_block(&mut self, index: u64, out: &mut [u8]) -> Result<(), String> {
         self.start();
+        let began = Instant::now();
+        let first = *self.started.get_or_insert(began);
         let shared = self.shared.clone();
         let mut s = shared.lock();
+        let ready = s.ready.contains_key(&index);
+        let ahead = s.ready.range(index..).count();
         loop {
             if let Some(block) = s.ready.remove(&index) {
+                self.reads.push(Read {
+                    at_ms: began.duration_since(first).as_millis() as u64,
+                    index,
+                    ready,
+                    waited_us: began.elapsed().as_micros() as u64,
+                    ahead,
+                });
                 if block.len() != out.len() {
                     return Err(format!("block {index}: {} bytes for {}", block.len(), out.len()));
                 }

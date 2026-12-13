@@ -309,6 +309,7 @@ fn receive(ctx: &mut Context, mut conn: Connection<Endpoints>, offer: Offer, res
         let mount = mounted.serve(crate::pump::Pumped::new(conn, offer));
         let done = install(ctx, &mount, offer.size, None).unwrap_or_else(Done::Error);
         let (pumped, served) = mount.unmount();
+        let _ = kmsg(&format!("install: pump: {}", pumped.summary()));
         (done, pumped.into_connection(), served)
     };
     let outcome = conclude(done, served, ctx.origin);
