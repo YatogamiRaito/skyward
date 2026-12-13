@@ -158,7 +158,40 @@ pub const RESCUE: &str = "rescue";
 /// What the phone answers the computer's CNXN with: the mode it is in, and
 /// which product it is.
 pub fn banner(mode: &str, name: &str, model: &str, device: &str) -> Vec<u8> {
-    format!("{mode}::ro.product.name={name};ro.product.model={model};ro.product.device={device};features=").into_bytes()
+    format!("{mode}::ro.product.name={name};ro.product.model={model};ro.product.device={device};features={DELAYED_ACK}").into_bytes()
+}
+
+/// The feature by which each side of a stream lets the other send up to so
+/// many bytes without waiting for an OKAY each time, every OKAY giving back
+/// what was taken: without it, the computer sends a block of the package
+/// and waits for the phone to take it before the next, the cable idle for a
+/// trip there and back with every 64 KiB. adb's server offers it where
+/// started with ADB_BURST_MODE=1; adbd always does.
+pub const DELAYED_ACK: &str = "delayed_ack";
+
+/// How much the computer may send on a stream before the phone has taken
+/// any of it, where acknowledgements are delayed; adbd lets it as much.
+pub const WINDOW: u32 = 32 * 1024 * 1024;
+
+/// Whether the computer's CNXN banner, `host::features=a,b,...`, lists
+/// `feature`.
+pub fn offers(banner: &[u8], feature: &str) -> bool {
+    let banner = String::from_utf8_lossy(banner);
+    let props = banner.split_once("::").map_or("", |(_, props)| props);
+    props
+        .trim_end_matches('\0')
+        .split(';')
+        .filter_map(|prop| prop.strip_prefix("features="))
+        .any(|features| features.split(',').any(|f| f == feature))
+}
+
+/// A stream the computer opened, not taken yet: its id, and how much the
+/// phone may send on it before the computer gives any back, where
+/// acknowledgements are delayed.
+#[derive(Debug, Clone, Copy)]
+pub struct Opened {
+    remote: u32,
+    window: u32,
 }
 
 /// What the computer offers to send: the package's size and the block size
@@ -308,11 +341,26 @@ struct Stream {
     remote: u32,
     /// Whether the computer has taken the last write, so another may go.
     writable: bool,
+    /// Where acknowledgements are delayed, how much more may be written
+    /// before the computer gives some back, in place of `writable`; less
+    /// than nothing after a write bigger than what was left.
+    room: Option<i64>,
+}
+
+impl Stream {
+    fn new(remote: u32, room: Option<i64>) -> Stream {
+        Stream { remote, writable: true, room }
+    }
+
+    fn may_write(&self) -> bool {
+        self.room.map_or(self.writable, |room| room > 0)
+    }
 }
 
 enum Incoming {
     Data(Vec<u8>),
-    Ready,
+    /// An OKAY, with what it gives back where acknowledgements are delayed.
+    Ready(Option<i32>),
 }
 
 /// How many blocks beyond the one being read are asked for ahead while the
@@ -329,6 +377,8 @@ pub struct Connection<L> {
     chunk: Vec<u8>,
     version: u32,
     banner: Vec<u8>,
+    /// Whether the computer delays acknowledgements too, as its CNXN said.
+    delayed: bool,
     stream: Option<Stream>,
     /// The package the computer serves, once it has offered one: how many
     /// blocks there are to ask ahead for.
@@ -359,6 +409,7 @@ impl<L: Link> Connection<L> {
             chunk: vec![0; READ_CHUNK],
             version: VERSION,
             banner,
+            delayed: false,
             stream: None,
             offer: None,
             asked: VecDeque::new(),
@@ -434,6 +485,7 @@ impl<L: Link> Connection<L> {
             return Err(Error::Protocol(format!("version {:#010x}", cnxn.arg0)));
         }
         self.version = cnxn.arg0.min(VERSION);
+        self.delayed = offers(&self.banner, DELAYED_ACK) && offers(&cnxn.payload, DELAYED_ACK);
         self.stream = None;
         self.offer = None;
         self.forget_asked();
@@ -447,25 +499,24 @@ impl<L: Link> Connection<L> {
     pub fn accept(&mut self) -> Result<Offer, Error> {
         loop {
             match self.accept_service()? {
-                (Service::SideloadHost(offer), remote) => {
-                    self.stream = Some(Stream { remote, writable: true });
+                (Service::SideloadHost(offer), opened) => {
                     self.offer = Some(offer);
                     self.forget_asked();
-                    self.send(&Packet::new(OKAY, LOCAL_ID, remote, []))?;
+                    self.take(opened)?;
                     return Ok(offer);
                 }
-                (Service::Sideload, remote) => {
-                    self.send(&Packet::new(CLSE, 0, remote, []))?;
+                (Service::Sideload, opened) => {
+                    self.refuse(opened)?;
                     return Err(Error::OldHost);
                 }
-                (_, remote) => self.send(&Packet::new(CLSE, 0, remote, []))?,
+                (_, opened) => self.refuse(opened)?,
             }
         }
     }
 
     /// Answer the computer until it opens a service, and give it with the
     /// stream the computer opened it on.
-    pub fn accept_service(&mut self) -> Result<(Service, u32), Error> {
+    pub fn accept_service(&mut self) -> Result<(Service, Opened), Error> {
         loop {
             let p = match self.receive() {
                 Ok(p) => p,
@@ -478,7 +529,10 @@ impl<L: Link> Connection<L> {
             };
             match p.command {
                 CNXN => self.connect(&p)?,
-                OPEN => return Ok((service(&p.payload), p.arg0)),
+                // A stream opened as the connection did not say, refused
+                // as adbd does.
+                OPEN if self.delayed != (p.arg1 != 0) => self.send(&Packet::new(CLSE, 0, p.arg0, []))?,
+                OPEN => return Ok((service(&p.payload), Opened { remote: p.arg0, window: p.arg1 })),
                 // Streams this side never opened, and keys it never asked
                 // for.
                 _ => {}
@@ -488,9 +542,22 @@ impl<L: Link> Connection<L> {
 
     /// Take the stream a service was opened on, so what the service says
     /// goes over it.
-    pub fn take(&mut self, remote: u32) -> Result<(), Error> {
-        self.stream = Some(Stream { remote, writable: true });
-        self.send(&Packet::new(OKAY, LOCAL_ID, remote, []))
+    pub fn take(&mut self, opened: Opened) -> Result<(), Error> {
+        let room = self.delayed.then_some(i64::from(opened.window));
+        self.stream = Some(Stream::new(opened.remote, room));
+        self.send(&self.okay(opened.remote, WINDOW))
+    }
+
+    /// Close a stream the computer opened for a service not served.
+    pub fn refuse(&mut self, opened: Opened) -> Result<(), Error> {
+        self.send(&Packet::new(CLSE, 0, opened.remote, []))
+    }
+
+    /// An OKAY to `remote`, giving back `bytes` where acknowledgements are
+    /// delayed.
+    fn okay(&self, remote: u32, bytes: u32) -> Packet {
+        let payload = if self.delayed { bytes.to_le_bytes().to_vec() } else { Vec::new() };
+        Packet::new(OKAY, LOCAL_ID, remote, payload)
     }
 
     /// Say `data` on the stream and close it, which is how a service that
@@ -514,10 +581,21 @@ impl<L: Link> Connection<L> {
             let Some(stream) = self.stream else { return Err(Error::Closed) };
             match p.command {
                 WRTE if p.arg1 == LOCAL_ID => {
-                    self.send(&Packet::new(OKAY, LOCAL_ID, stream.remote, []))?;
+                    // Taken at once: what comes is only ever what was asked.
+                    let taken = u32::try_from(p.payload.len()).expect("payloads stay under MAX_PAYLOAD");
+                    self.send(&self.okay(stream.remote, taken))?;
                     return Ok(Incoming::Data(p.payload));
                 }
-                OKAY if p.arg1 == LOCAL_ID => return Ok(Incoming::Ready),
+                OKAY if p.arg1 == LOCAL_ID => {
+                    let given = match (stream.room, p.payload.as_slice()) {
+                        (None, []) => None,
+                        (Some(_), &[a, b, c, d]) => Some(i32::from_le_bytes([a, b, c, d])),
+                        (room, payload) => {
+                            return Err(Error::Protocol(format!("an OKAY of {} bytes (acknowledgements delayed: {})", payload.len(), room.is_some())))
+                        }
+                    };
+                    return Ok(Incoming::Ready(given));
+                }
                 CLSE if p.arg1 == LOCAL_ID => {
                     self.stream = None;
                     self.forget_asked();
@@ -532,9 +610,14 @@ impl<L: Link> Connection<L> {
         }
     }
 
-    fn mark_writable(&mut self) {
+    /// The computer took this side's last write, or gave back `given`
+    /// bytes of room where acknowledgements are delayed.
+    fn mark_writable(&mut self, given: Option<i32>) {
         if let Some(s) = self.stream.as_mut() {
-            s.writable = true;
+            match (s.room.as_mut(), given) {
+                (Some(room), Some(given)) => *room += i64::from(given),
+                _ => s.writable = true,
+            }
         }
     }
 
@@ -555,15 +638,18 @@ impl<L: Link> Connection<L> {
         loop {
             match self.stream {
                 None => return Err(Error::Closed),
-                Some(s) if s.writable => break,
+                Some(s) if s.may_write() => break,
                 Some(_) => match self.incoming()? {
-                    Incoming::Ready => self.mark_writable(),
+                    Incoming::Ready(given) => self.mark_writable(given),
                     Incoming::Data(data) => self.arrive(data)?,
                 },
             }
         }
         let stream = self.stream.as_mut().expect("checked above");
-        stream.writable = false;
+        match stream.room.as_mut() {
+            Some(room) => *room -= data.len() as i64,
+            None => stream.writable = false,
+        }
         let remote = stream.remote;
         self.send(&Packet::new(WRTE, LOCAL_ID, remote, data))
     }
@@ -581,7 +667,7 @@ impl<L: Link> Connection<L> {
         let (index, len) = *self.asked.front().expect("a block is taken only once asked for");
         while self.arrived.len() < len {
             match self.incoming()? {
-                Incoming::Ready => self.mark_writable(),
+                Incoming::Ready(given) => self.mark_writable(given),
                 Incoming::Data(data) => self.arrive(data)?,
             }
         }
@@ -645,7 +731,7 @@ impl<L: Link> Connection<L> {
         let Some(&(_, len)) = self.asked.front() else { return Ok(()) };
         while self.arrived.len() < len {
             match self.incoming()? {
-                Incoming::Ready => self.mark_writable(),
+                Incoming::Ready(given) => self.mark_writable(given),
                 Incoming::Data(data) => self.arrive(data)?,
             }
         }
@@ -698,7 +784,7 @@ impl<L: Link> Connection<L> {
         self.write_stream(message)?;
         loop {
             match self.incoming()? {
-                Incoming::Ready => break,
+                Incoming::Ready(_) => break,
                 Incoming::Data(_) => {}
             }
         }
@@ -748,6 +834,14 @@ mod tests {
         /// whatever order they come.
         okays_late: bool,
         late: usize,
+        /// Whether acknowledgements are delayed: the computer then sends
+        /// what it owes while the phone has room for it, without waiting
+        /// for an OKAY each time, and its OKAYs give back what it took.
+        delayed: bool,
+        /// How much more the phone lets it send, where they are.
+        room: i64,
+        /// The most it had sent and the phone not taken yet.
+        most_unacked: i64,
     }
 
     const REMOTE: u32 = 7;
@@ -830,13 +924,40 @@ mod tests {
                 reads: 0,
                 okays_late: false,
                 late: 0,
+                delayed: false,
+                room: 0,
+                most_unacked: 0,
             }
+        }
+
+        /// Delay acknowledgements, the phone having given `WINDOW` bytes of
+        /// room as it took the stream.
+        fn delaying(mut self) -> Computer {
+            self.delayed = true;
+            self.room = i64::from(WINDOW);
+            self
+        }
+
+        fn okay(&self, taken: usize) -> Packet {
+            let payload = if self.delayed { (taken as u32).to_le_bytes().to_vec() } else { Vec::new() };
+            Packet::new(OKAY, REMOTE, LOCAL_ID, payload)
         }
 
         fn say_late_okays(&mut self) {
             for _ in 0..std::mem::take(&mut self.late) {
-                self.say(Packet::new(OKAY, REMOTE, LOCAL_ID, []));
+                let okay = self.okay(8);
+                self.say(okay);
             }
+        }
+
+        /// Send a block, or part of what is owed, to the phone.
+        fn write(&mut self, data: Vec<u8>) {
+            if self.delayed {
+                self.room -= data.len() as i64;
+                self.most_unacked = self.most_unacked.max(i64::from(WINDOW) - self.room);
+            }
+            self.say(Packet::new(WRTE, REMOTE, LOCAL_ID, data));
+            self.sending = true;
         }
 
         fn say(&mut self, packet: Packet) {
@@ -844,16 +965,25 @@ mod tests {
             self.to_phone.extend_from_slice(&packet.payload);
         }
 
-        /// Send the next block owed, where the phone took the last one.
+        /// Send the next block owed, where the phone took the last one, or
+        /// all it may where acknowledgements are delayed.
         fn pump(&mut self) {
-            if self.sending {
+            if !self.delayed {
+                if !self.sending {
+                    self.send_one();
+                }
                 return;
             }
+            while self.room > 0 && self.send_one() {}
+        }
+
+        /// Send one block or part of what is owed: whether there was any.
+        fn send_one(&mut self) -> bool {
             if self.stops_after == Some(self.sent) {
                 if self.queue.pop_front().is_some() {
                     self.say(Packet::new(CLSE, REMOTE, LOCAL_ID, []));
                 }
-                return;
+                return false;
             }
             if let Some(cuts) = self.cuts.as_mut() {
                 while let Some(index) = self.queue.pop_front() {
@@ -862,23 +992,22 @@ mod tests {
                     let len = (self.size - start).min(self.block as u64) as usize;
                     self.owed.extend((self.package)(start, len));
                 }
-                if !self.owed.is_empty() {
-                    let n = (1 + cuts.next() as usize % (2 * self.block)).min(self.owed.len());
-                    let data: Vec<u8> = self.owed.drain(..n).collect();
-                    self.say(Packet::new(WRTE, REMOTE, LOCAL_ID, data));
-                    self.sending = true;
+                if self.owed.is_empty() {
+                    return false;
                 }
-                return;
+                let n = (1 + cuts.next() as usize % (2 * self.block)).min(self.owed.len());
+                let data: Vec<u8> = self.owed.drain(..n).collect();
+                self.write(data);
+                return true;
             }
-            if let Some(index) = self.queue.pop_front() {
-                self.sent += 1;
-                let start = index * self.block as u64;
-                let len = (self.size - start).min(self.block as u64) as usize;
-                let data = (self.package)(start, len);
-                self.say(Packet::new(WRTE, REMOTE, LOCAL_ID, data));
-                self.sending = true;
-                self.say_late_okays();
-            }
+            let Some(index) = self.queue.pop_front() else { return false };
+            self.sent += 1;
+            let start = index * self.block as u64;
+            let len = (self.size - start).min(self.block as u64) as usize;
+            let data = (self.package)(start, len);
+            self.write(data);
+            self.say_late_okays();
+            true
         }
 
         fn heard(&mut self, p: Packet) {
@@ -889,7 +1018,8 @@ mod tests {
                     if self.okays_late && request && block_coming {
                         self.late += 1;
                     } else {
-                        self.say(Packet::new(OKAY, REMOTE, LOCAL_ID, []));
+                        let okay = self.okay(p.payload.len());
+                        self.say(okay);
                     }
                     match p.payload.as_slice() {
                         m if m == DONE || m == FAILED => {
@@ -906,7 +1036,15 @@ mod tests {
                         }
                     }
                 }
-                OKAY => self.sending = false,
+                OKAY if self.delayed => {
+                    let given: [u8; 4] = p.payload.as_slice().try_into().expect("an OKAY gives back what it took where acknowledgements are delayed");
+                    self.room += i64::from(i32::from_le_bytes(given));
+                    self.sending = false;
+                }
+                OKAY => {
+                    assert!(p.payload.is_empty(), "an OKAY with a payload where acknowledgements are not delayed");
+                    self.sending = false;
+                }
                 _ => {}
             }
         }
@@ -953,9 +1091,18 @@ mod tests {
         let package: Vec<u8> = (0..blocks * block - 1000).map(|i| (i % 251) as u8).collect();
         let offer = Offer { size: package.len() as u64, block_size: block as u32 };
         let mut conn = Connection::new(Computer::new(package.clone(), block), Vec::new());
-        conn.stream = Some(Stream { remote: REMOTE, writable: true });
+        conn.stream = Some(Stream::new(REMOTE, None));
         conn.offer = offered.then_some(offer);
         (conn, package, offer)
+    }
+
+    /// Have both sides of a connection delay acknowledgements, as they do
+    /// once both CNXNs offered it and the computer opened the stream with
+    /// `WINDOW` bytes of room for the phone.
+    fn delay(conn: &mut Connection<Computer>) {
+        conn.delayed = true;
+        conn.stream = Some(Stream::new(REMOTE, Some(i64::from(WINDOW))));
+        conn.link = std::mem::replace(&mut conn.link, Computer::new(Vec::new(), 1)).delaying();
     }
 
     fn read(conn: &mut Connection<Computer>, offer: &Offer, package: &[u8], index: u64) {
@@ -1021,9 +1168,12 @@ mod tests {
 
     #[test]
     fn the_next_block_comes_in_between_reads_so_the_read_does_not_touch_the_cable() {
-        for okays_late in [false, true] {
+        for (okays_late, delayed) in [(false, false), (true, false), (false, true), (true, true)] {
             let (mut conn, package, offer) = serving(40, true);
             conn.link.okays_late = okays_late;
+            if delayed {
+                delay(&mut conn);
+            }
             let counts = crate::fuse::Fetched::default();
             conn.count_dropped(counts.clone());
             for index in 0..offer.blocks() {
@@ -1043,7 +1193,120 @@ mod tests {
             assert_eq!(computer.asked, (0..offer.blocks()).collect::<Vec<_>>(), "each block once, in order");
             assert_eq!(computer.ended, Some((*DONE, 0)));
             assert_eq!(counts.now().dropped_blocks, 0, "nothing brought in went unread");
+            if delayed {
+                assert!(computer.most_unacked > 4 * offer.block_size as i64, "the computer sent blocks ahead without waiting for each to be taken");
+            }
         }
+    }
+
+    #[test]
+    fn delayed_acknowledgements_are_used_only_where_both_cnxns_offer_them() {
+        assert!(offers(b"host::features=shell_v2,cmd,delayed_ack,abb", DELAYED_ACK));
+        assert!(offers(b"host::features=delayed_ack\0", DELAYED_ACK));
+        assert!(!offers(b"host::features=shell_v2,cmd,sendrecv_v2", DELAYED_ACK));
+        assert!(!offers(b"host::features=delayed_acks", DELAYED_ACK));
+        assert!(!offers(b"host::", DELAYED_ACK));
+        let ours = banner("sideload", "r8qxx", "SM-G780G", "r8q");
+        assert!(offers(&ours, DELAYED_ACK), "the phone offers them, as adbd does");
+        for (theirs, delayed) in [(&b"host::features=cmd,delayed_ack"[..], true), (&b"host::features=cmd"[..], false)] {
+            let mut conn = Connection::new(Computer::new(Vec::new(), 1), ours.clone());
+            conn.connect(&Packet::new(CNXN, VERSION, MAX_PAYLOAD, theirs)).unwrap();
+            assert_eq!(conn.delayed, delayed, "{}", String::from_utf8_lossy(theirs));
+            let mut quiet = Connection::new(Computer::new(Vec::new(), 1), Vec::new());
+            quiet.connect(&Packet::new(CNXN, VERSION, MAX_PAYLOAD, theirs)).unwrap();
+            assert!(!quiet.delayed, "not where the phone's banner does not offer them");
+        }
+    }
+
+    /// A cable that keeps what the phone says, and gives it what it is
+    /// told to: for what a connection says itself.
+    #[derive(Default)]
+    struct Wire {
+        to_phone: Vec<u8>,
+        from_phone: Vec<u8>,
+    }
+
+    impl Wire {
+        fn say(&mut self, packet: Packet) {
+            self.to_phone.extend_from_slice(&packet.header(VERSION));
+            self.to_phone.extend_from_slice(&packet.payload);
+        }
+
+        /// What the phone said since last asked.
+        fn heard(&mut self) -> Vec<Packet> {
+            let mut said = Vec::new();
+            let mut rest = std::mem::take(&mut self.from_phone).into_iter().collect::<VecDeque<u8>>();
+            while rest.len() >= HEADER_LEN {
+                let head: Vec<u8> = rest.drain(..HEADER_LEN).collect();
+                let header = Header::parse(&head.try_into().unwrap()).unwrap();
+                let payload: Vec<u8> = rest.drain(..header.len as usize).collect();
+                said.push(Packet::new(header.command, header.arg0, header.arg1, payload));
+            }
+            said
+        }
+    }
+
+    impl Link for Wire {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.to_phone.is_empty() {
+                return Err(io::Error::other("nothing more comes"));
+            }
+            let n = buf.len().min(self.to_phone.len());
+            buf[..n].copy_from_slice(&self.to_phone[..n]);
+            self.to_phone.drain(..n);
+            Ok(n)
+        }
+
+        fn write(&mut self, data: &[u8]) -> io::Result<()> {
+            self.from_phone.extend_from_slice(data);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_stream_taken_where_acknowledgements_are_delayed_gives_room_and_okays_say_what_they_give_back() {
+        let mut conn = Connection::new(Wire::default(), Vec::new());
+        conn.delayed = true;
+        conn.take(Opened { remote: REMOTE, window: 1000 }).unwrap();
+        assert_eq!(conn.stream.unwrap().room, Some(1000));
+        let said = conn.link.heard();
+        assert_eq!((said[0].command, said[0].arg1, said[0].payload.as_slice()), (OKAY, REMOTE, &WINDOW.to_le_bytes()[..]));
+        conn.write_stream(&[0; 600]).unwrap();
+        conn.write_stream(&[0; 600]).unwrap();
+        assert_eq!(conn.stream.unwrap().room, Some(-200), "a write goes while there is room, even past it");
+        assert!(conn.write_stream(&[0; 8]).is_err(), "and the next waits for the computer, here for ever");
+        conn.link.say(Packet::new(OKAY, REMOTE, LOCAL_ID, 500i32.to_le_bytes()));
+        conn.write_stream(&[0; 8]).unwrap();
+        assert_eq!(conn.stream.unwrap().room, Some(292), "once given some back");
+        conn.link.say(Packet::new(WRTE, REMOTE, LOCAL_ID, vec![1; 300]));
+        assert!(matches!(conn.incoming(), Ok(Incoming::Data(d)) if d.len() == 300));
+        let okay = conn.link.heard().pop().unwrap();
+        assert_eq!((okay.command, okay.payload.as_slice()), (OKAY, &300u32.to_le_bytes()[..]), "what came is given back as taken");
+        conn.link.say(Packet::new(OKAY, REMOTE, LOCAL_ID, []));
+        assert!(matches!(conn.incoming(), Err(Error::Protocol(_))), "an OKAY that gives back nothing is refused");
+    }
+
+    #[test]
+    fn without_delayed_acknowledgements_okays_are_empty_and_each_write_waits_for_one() {
+        let mut conn = Connection::new(Wire::default(), Vec::new());
+        conn.take(Opened { remote: REMOTE, window: 0 }).unwrap();
+        assert_eq!(conn.link.heard()[0].payload, Vec::<u8>::new());
+        conn.write_stream(b"00000000").unwrap();
+        assert!(conn.write_stream(b"00000001").is_err(), "the second waits for an OKAY");
+        conn.link.say(Packet::new(OKAY, REMOTE, LOCAL_ID, 8i32.to_le_bytes()));
+        assert!(matches!(conn.incoming(), Err(Error::Protocol(_))), "an OKAY giving back bytes nobody agreed to is refused");
+    }
+
+    #[test]
+    fn a_stream_opened_against_how_the_connection_acknowledges_is_closed_as_adbd_closes_it() {
+        let mut conn = Connection::new(Wire::default(), Vec::new());
+        conn.link.say(Packet::new(OPEN, REMOTE, 1000, b"sideload-host:4096:4096\0".to_vec()));
+        conn.link.say(Packet::new(OPEN, REMOTE + 1, 0, b"sideload-host:4096:4096\0".to_vec()));
+        let (service, opened) = conn.accept_service().unwrap();
+        assert!(matches!(service, Service::SideloadHost(_)));
+        assert_eq!(opened.remote, REMOTE + 1, "the first, with room nobody agreed to, was closed");
+        let said = conn.link.heard();
+        assert_eq!((said[0].command, said[0].arg0, said[0].arg1), (CLSE, 0, REMOTE));
     }
 
     #[test]
@@ -1062,8 +1325,11 @@ mod tests {
 
     #[test]
     fn reads_in_any_order_with_the_computer_cutting_what_it_sends_anywhere_get_the_right_bytes() {
-        for seed in 1..=6u64 {
+        for seed in 1..=12u64 {
             let (mut conn, package, offer) = serving(97, true);
+            if seed > 6 {
+                delay(&mut conn);
+            }
             let mut draw = Lcg(seed);
             if seed.is_multiple_of(2) {
                 conn.link.cuts = Some(Lcg(seed * 7));
@@ -1112,7 +1378,7 @@ mod tests {
         for cuts in [None, Some(Lcg(3))] {
             let offer = Offer { size, block_size: block as u32 };
             let mut conn = Connection::new(computer(cuts), Vec::new());
-            conn.stream = Some(Stream { remote: REMOTE, writable: true });
+            conn.stream = Some(Stream::new(REMOTE, None));
             conn.offer = Some(offer);
             let mut zip = Sideloaded { conn, offer, block: vec![0; block], current: None, at: 0 };
             assert_eq!(identify(&mut zip).unwrap(), Package::Script);
@@ -1166,7 +1432,7 @@ mod tests {
     fn the_banner_names_the_mode_and_the_product_like_adbd_does() {
         assert_eq!(
             banner(SIDELOAD, "ishtar", "2304FPN6DC", "ishtar"),
-            b"sideload::ro.product.name=ishtar;ro.product.model=2304FPN6DC;ro.product.device=ishtar;features=".to_vec()
+            b"sideload::ro.product.name=ishtar;ro.product.model=2304FPN6DC;ro.product.device=ishtar;features=delayed_ack".to_vec()
         );
         assert!(banner(RESCUE, "ishtar", "2304FPN6DC", "ishtar").starts_with(b"rescue::"));
     }

@@ -405,7 +405,7 @@ fn rescue(ctx: &mut Context) -> Outcome {
                 break Ok(());
             }
             // What rescue does not serve is refused, as minadbd refuses it.
-            _ => conn.send(&adb::Packet::new(adb::CLSE, 0, remote, [])),
+            _ => conn.refuse(remote),
         };
         if let Err(e) = served {
             let _ = kmsg(&format!("rescue: the computer went away mid-command: {e}"));
