@@ -126,6 +126,14 @@ impl Boost {
     /// whatever speed it gets. A phone without devfreq or the interrupt
     /// says nothing of them.
     fn start_in(at: &Places) -> Boost {
+        Boost::start_without(at, &crate::off::switched_off)
+    }
+
+    /// [`start_in`], leaving alone what `off` names: `buses`, `ufs`,
+    /// `usb-irq`.
+    ///
+    /// [`start_in`]: Boost::start_in
+    fn start_without(at: &Places, off: &dyn Fn(&str) -> bool) -> Boost {
         let (cpufreq, sleep) = (at.cpufreq, at.sleep);
         let mut boost = Boost { governors: Vec::new(), buses: Vec::new(), irqs: Vec::new(), sleep: None, done: Vec::new() };
         let policies = match policies(cpufreq) {
@@ -168,14 +176,24 @@ impl Boost {
                 }
             }
         }
-        boost.boost_buses(at.devfreq);
-        boost.steer_usb(at.interrupts, at.irq, &fast_cpus_in(cpufreq));
+        boost.boost_buses(at.devfreq, !off("buses"), !off("ufs"));
+        if off("usb-irq") {
+            boost.done.push("usb-irq switched off".into());
+        } else {
+            boost.steer_usb(at.interrupts, at.irq, &fast_cpus_in(cpufreq));
+        }
+        if off("buses") {
+            boost.done.push("buses switched off".into());
+        }
+        if off("ufs") {
+            boost.done.push("ufs switched off".into());
+        }
         boost
     }
 
     /// Run every bus to memory and the storage under `devfreq` flat out,
     /// where its device offers the `performance` governor.
-    fn boost_buses(&mut self, devfreq: &Path) {
+    fn boost_buses(&mut self, devfreq: &Path, buses: bool, ufs: bool) {
         let Ok(entries) = fs::read_dir(devfreq) else { return };
         let mut names: Vec<String> = entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| is_bus(n)).collect();
         names.sort();
@@ -186,6 +204,9 @@ impl Boost {
             // governor cannot be changed while the controller sleeps
             // (drivers/scsi/ufs/ufshcd.c, clkscale_enable).
             let scaling = dir.join("device").join("clkscale_enable");
+            if scaling.exists() && !ufs {
+                continue;
+            }
             if let Ok(was) = fs::read_to_string(&scaling).map(|w| w.trim().to_string()) {
                 if was != "0" {
                     match fs::write(&scaling, "0") {
@@ -196,6 +217,9 @@ impl Boost {
                         Err(e) => self.done.push(format!("{name}: stop scaling its clocks: {e}")),
                     }
                 }
+                continue;
+            }
+            if !buses {
                 continue;
             }
             let offers = fs::read_to_string(dir.join("available_governors")).is_ok_and(|a| a.split_whitespace().any(|g| g == "performance"));
@@ -361,7 +385,7 @@ mod tests {
     fn a_boost_runs_every_cluster_flat_out_and_puts_each_back_as_it_was() {
         let (cpufreq, sleep) = phone("boost", &[("policy0", "walt"), ("policy4", "schedutil"), ("policy7", "performance")], "N");
         let none = cpufreq.join("none");
-        let boost = Boost::start_in(&Places { cpufreq: &cpufreq, sleep: &sleep, devfreq: &none, interrupts: &none, irq: &none });
+        let boost = Boost::start_without(&Places { cpufreq: &cpufreq, sleep: &sleep, devfreq: &none, interrupts: &none, irq: &none }, &|_| false);
         for policy in ["policy0", "policy4", "policy7"] {
             assert_eq!(read(&cpufreq.join(policy).join("scaling_governor")), "performance", "{policy}");
         }
@@ -379,7 +403,7 @@ mod tests {
     fn a_phone_without_the_files_boosts_nothing_and_says_why() {
         let root = std::env::temp_dir().join(format!("skyward-cpu-none-{}", std::process::id()));
         let none = root.join("none");
-        let boost = Boost::start_in(&Places { cpufreq: &root.join("cpufreq"), sleep: &root.join("sleep_disabled"), devfreq: &none, interrupts: &none, irq: &none });
+        let boost = Boost::start_without(&Places { cpufreq: &root.join("cpufreq"), sleep: &root.join("sleep_disabled"), devfreq: &none, interrupts: &none, irq: &none }, &|_| false);
         assert!(boost.governors.is_empty() && boost.sleep.is_none());
         assert_eq!(boost.done.len(), 1);
         assert!(boost.done[0].starts_with("list "), "{:?}", boost.done);
@@ -417,7 +441,15 @@ mod tests {
             fs::create_dir_all(irq.join(n)).unwrap();
             fs::write(irq.join(n).join("smp_affinity_list"), "0-7\n").unwrap();
         }
-        let boost = Boost::start_in(&Places { cpufreq: &cpufreq, sleep: &sleep, devfreq: &devfreq, interrupts: &interrupts, irq: &irq });
+        let places = Places { cpufreq: &cpufreq, sleep: &sleep, devfreq: &devfreq, interrupts: &interrupts, irq: &irq };
+        // Switched off for a measurement, each is left as it is.
+        let off = Boost::start_without(&places, &|what| ["ufs", "buses", "usb-irq"].contains(&what));
+        assert_eq!(read(&devfreq.join("1d84000.ufshc/device/clkscale_enable")), "1");
+        assert_eq!(read(&devfreq.join("soc:qcom,cpu-cpu-llcc-bw/governor")), "bw_hwmon");
+        assert_eq!(read(&irq.join("215/smp_affinity_list")), "0-7");
+        assert!(off.done.contains(&"ufs switched off".to_string()), "{:?}", off.done);
+        drop(off);
+        let boost = Boost::start_without(&places, &|_| false);
         let governor = |name: &str| read(&devfreq.join(name).join("governor"));
         for name in ["soc:qcom,cpu-cpu-llcc-bw", "soc:qcom,cpu-llcc-ddr-bw", "soc:qcom,cpu0-cpu-l3-lat"] {
             assert_eq!(governor(name), "performance", "{name}");

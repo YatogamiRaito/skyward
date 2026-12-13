@@ -297,11 +297,20 @@ fn receive(ctx: &mut Context, mut conn: Connection<Endpoints>, offer: Offer, res
             return (outcome, conn);
         }
     };
-    // The package comes in on a thread of its own, ahead of the reads.
-    let mount = mounted.serve(crate::pump::Pumped::new(conn, offer));
-    let done = install(ctx, &mount, offer.size, None).unwrap_or_else(Done::Error);
-    let (pumped, served) = mount.unmount();
-    let mut conn = pumped.into_connection();
+    // The package comes in on a thread of its own, ahead of the reads,
+    // unless that is switched off for a measurement.
+    let (done, mut conn, served) = if skyward_sys::off::switched_off("pump") {
+        let _ = kmsg("install: the pump switched off");
+        let mount = mounted.serve(conn);
+        let done = install(ctx, &mount, offer.size, None).unwrap_or_else(Done::Error);
+        let (conn, served) = mount.unmount();
+        (done, conn, served)
+    } else {
+        let mount = mounted.serve(crate::pump::Pumped::new(conn, offer));
+        let done = install(ctx, &mount, offer.size, None).unwrap_or_else(Done::Error);
+        let (pumped, served) = mount.unmount();
+        (done, pumped.into_connection(), served)
+    };
     let outcome = conclude(done, served, ctx.origin);
     finish(&mut conn, ending(&outcome));
     (outcome, conn)

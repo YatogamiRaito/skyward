@@ -576,7 +576,7 @@ mod device {
         }
         // The kernel reads the package ahead only as far as both the device
         // it made for the mount and the answer to its first request say.
-        let readahead = match read_ahead(point, READAHEAD / 1024) {
+        let readahead = match if skyward_sys::off::switched_off("readahead") { Err(anyhow::anyhow!("switched off")) } else { read_ahead(point, READAHEAD / 1024) } {
             Ok((was, now)) => {
                 let _ = skyward_sys::kmsg(&format!("install: the package is read ahead {now} KiB (the kernel had {was} KiB)"));
                 now >= u64::from(READAHEAD / 1024)
