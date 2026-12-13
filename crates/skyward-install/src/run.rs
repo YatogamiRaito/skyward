@@ -297,9 +297,11 @@ fn receive(ctx: &mut Context, mut conn: Connection<Endpoints>, offer: Offer, res
             return (outcome, conn);
         }
     };
-    let mount = mounted.serve(conn);
+    // The package comes in on a thread of its own, ahead of the reads.
+    let mount = mounted.serve(crate::pump::Pumped::new(conn, offer));
     let done = install(ctx, &mount, offer.size, None).unwrap_or_else(Done::Error);
-    let (mut conn, served) = mount.unmount();
+    let (pumped, served) = mount.unmount();
+    let mut conn = pumped.into_connection();
     let outcome = conclude(done, served, ctx.origin);
     finish(&mut conn, ending(&outcome));
     (outcome, conn)

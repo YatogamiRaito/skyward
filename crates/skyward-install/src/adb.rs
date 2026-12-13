@@ -864,7 +864,7 @@ mod tests {
     /// last one, and gives up on a block past the package's end.
     struct Computer {
         /// The package's bytes from an offset, and its size.
-        package: Box<dyn FnMut(u64, usize) -> Vec<u8>>,
+        package: Box<dyn FnMut(u64, usize) -> Vec<u8> + Send>,
         size: u64,
         block: usize,
         /// Where set, what the computer's adb sends is cut anywhere, as its
@@ -976,7 +976,7 @@ mod tests {
             Computer::from(Box::new(move |at, len| package[at as usize..at as usize + len].to_vec()), size, block)
         }
 
-        fn from(package: Box<dyn FnMut(u64, usize) -> Vec<u8>>, size: u64, block: usize) -> Computer {
+        fn from(package: Box<dyn FnMut(u64, usize) -> Vec<u8> + Send>, size: u64, block: usize) -> Computer {
             Computer {
                 package,
                 size,
@@ -1438,6 +1438,112 @@ mod tests {
         assert_eq!(opened.remote, REMOTE + 1, "the first, with room nobody agreed to, was closed");
         let said = conn.link.heard();
         assert_eq!((said[0].command, said[0].arg0, said[0].arg1), (CLSE, 0, REMOTE));
+    }
+
+    /// The package read through a pump, `reads` times, in an order drawn
+    /// from `seed`, as [`reads_in_any_order_with_the_computer_cutting_what_it_sends_anywhere_get_the_right_bytes`]
+    /// reads it.
+    fn pumped_reads(conn: Connection<Computer>, offer: Offer, package: &[u8], seed: u64, reads: usize) -> Connection<Computer> {
+        use crate::fuse::Source;
+        let mut pumped = crate::pump::Pumped::new(conn, offer);
+        let mut draw = Lcg(seed);
+        let blocks = offer.blocks();
+        let mut index = 0;
+        for _ in 0..reads {
+            index = match draw.next() % 10 {
+                0..=6 => (index + 1) % blocks,
+                7 => draw.next() % blocks,
+                8 => index.saturating_sub(1 + draw.next() % 3),
+                _ => index,
+            };
+            let mut out = vec![0; offer.block_len(index)];
+            pumped.read_block(index, &mut out).unwrap();
+            let start = index as usize * offer.block_size as usize;
+            assert_eq!(out, package[start..start + out.len()], "seed {seed}: block {index}");
+        }
+        pumped.into_connection()
+    }
+
+    #[test]
+    fn a_pumped_package_reads_right_in_any_order_however_the_computer_sends_it() {
+        for seed in 1..=8u64 {
+            let (mut conn, package, offer) = serving(97, true);
+            if seed % 2 == 0 {
+                delay(&mut conn);
+            }
+            if seed % 4 >= 2 {
+                conn.link.cuts = Some(Lcg(seed * 3));
+            }
+            conn.link.okays_late = seed % 3 == 0 && seed % 2 == 1;
+            let mut conn = pumped_reads(conn, offer, &package, seed, 1200);
+            conn.finish().unwrap();
+            assert_eq!(conn.into_link().ended, Some((*DONE, 0)), "seed {seed}: nothing owed when serving ended");
+        }
+    }
+
+    #[test]
+    fn the_pump_takes_blocks_in_while_the_reader_works() {
+        use crate::fuse::Source;
+        use crate::pump::READY;
+        for delayed in [false, true] {
+            let (mut conn, package, offer) = serving(97, true);
+            if delayed {
+                delay(&mut conn);
+            }
+            let mut pumped = crate::pump::Pumped::new(conn, offer);
+            let mut out = vec![0; offer.block_len(0)];
+            pumped.read_block(0, &mut out).unwrap();
+            assert_eq!(out, package[..out.len()]);
+            // The reader works and reads nothing; the cable goes on.
+            let started = std::time::Instant::now();
+            while pumped.ready_now().len() < READY && started.elapsed() < std::time::Duration::from_secs(5) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(pumped.ready_now(), (1..=READY as u64).collect::<Vec<_>>(), "the next {READY} blocks came while nothing was read (delayed {delayed})");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert_eq!(pumped.ready_now().len(), READY, "and no more than that");
+            // They are read without waiting on the cable, the pump going on.
+            for index in 1..offer.blocks() {
+                let mut out = vec![0; offer.block_len(index)];
+                pumped.read_block(index, &mut out).unwrap();
+                let start = index as usize * offer.block_size as usize;
+                assert_eq!(out, package[start..start + out.len()]);
+            }
+            let mut conn = pumped.into_connection();
+            conn.finish().unwrap();
+            assert_eq!(conn.into_link().ended, Some((*DONE, 0)));
+        }
+    }
+
+    #[test]
+    fn what_goes_wrong_on_the_cable_is_said_by_the_reads_after_and_the_pump_stops() {
+        use crate::fuse::Source;
+        let (mut conn, _package, offer) = serving(40, true);
+        conn.link.stops_after = Some(5);
+        let mut pumped = crate::pump::Pumped::new(conn, offer);
+        let mut out = vec![0; offer.block_len(0)];
+        pumped.read_block(0, &mut out).unwrap();
+        let mut failed = None;
+        for index in 1..offer.blocks() {
+            let mut out = vec![0; offer.block_len(index)];
+            if let Err(e) = pumped.read_block(index, &mut out) {
+                failed = Some(index);
+                assert!(!e.is_empty());
+                break;
+            }
+        }
+        assert!(failed.is_some_and(|i| i <= 5), "a read past what came fails: {failed:?}");
+        let mut out = vec![0; offer.block_len(20)];
+        assert!(pumped.read_block(20, &mut out).is_err(), "and every read after");
+        drop(pumped.into_connection());
+    }
+
+    #[test]
+    fn a_pump_never_started_gives_its_connection_back_untouched() {
+        let (conn, _package, offer) = serving(10, true);
+        let pumped = crate::pump::Pumped::new(conn, offer);
+        let conn = pumped.into_connection();
+        assert_eq!(conn.link.reads, 0);
     }
 
     #[test]
