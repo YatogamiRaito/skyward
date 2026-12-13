@@ -199,7 +199,7 @@ enum Pace {
     #[default]
     Off,
     Ready { fetched: fuse::Fetched, size: u64 },
-    Running { boost: skyward_sys::cpu::Boost, recorder: Option<timeline::Recorder> },
+    Running { boost: Box<skyward_sys::cpu::Boost>, recorder: Option<timeline::Recorder> },
 }
 
 impl Context {
@@ -223,7 +223,7 @@ impl Context {
         };
         let recorder = timeline::Recorder::start(fetched, size, origin, boost.done.clone());
         let recorder = recorder.map_err(|e| kmsg(&format!("install: no timeline: {e:#}"))).ok();
-        self.pace = Pace::Running { boost, recorder };
+        self.pace = Pace::Running { boost: Box::new(boost), recorder };
     }
 }
 

@@ -18,6 +18,41 @@ const GOVERNORS: [&str; 2] = ["walt", "schedutil"];
 /// is told to let them, as the phones' own boot scripts tell it.
 const SLEEP_DISABLED: &str = "/sys/devices/system/cpu/qcom_lpm/parameters/sleep_disabled";
 
+/// Where the kernel keeps the devices whose clocks follow their load: the
+/// buses between the CPUs, their caches and memory, and the storage.
+const DEVFREQ: &str = "/sys/class/devfreq";
+
+/// The kernel's interrupts, by number and name, and where each is steered.
+const INTERRUPTS: &str = "/proc/interrupts";
+const IRQ: &str = "/proc/irq";
+
+/// The words in a devfreq device's name that make it one an install waits
+/// on: the buses to memory and the caches (Qualcomm's `cpu-cpu-llcc-bw`,
+/// `cpu-llcc-ddr-bw`, `cpu0-cpu-l3-lat` and the like) and the UFS storage.
+/// The GPU's are left alone.
+const BUSES: [&str; 9] = ["bw", "cpubw", "llcc", "ddr", "l3", "lat", "memlat", "bimc", "ufshc"];
+
+/// Whether devfreq device `name` is a bus to memory or the storage.
+fn is_bus(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| BUSES.contains(&word))
+}
+
+/// Whether interrupt `name` is the USB controller's, where what the
+/// computer sends comes in: Synopsys' DWC3, on Qualcomm `a600000.dwc3`.
+fn is_usb(name: &str) -> bool {
+    name == "dwc3" || name.ends_with(".dwc3")
+}
+
+/// Where a boost finds what it sets: on a phone, the kernel's own files.
+struct Places<'a> {
+    cpufreq: &'a Path,
+    sleep: &'a Path,
+    devfreq: &'a Path,
+    interrupts: &'a Path,
+    irq: &'a Path,
+}
+
 /// Have each cluster's frequency follow its load, and let idle cores power
 /// down where Qualcomm's idle driver keeps them up: what was done, for the
 /// log.
@@ -56,6 +91,10 @@ fn governor(available: &str) -> Option<&'static str> {
 pub struct Boost {
     /// Each cluster's governor file and the governor it had.
     governors: Vec<(PathBuf, String)>,
+    /// Each bus's and the storage's governor file, and what it had.
+    buses: Vec<(PathBuf, String)>,
+    /// Each interrupt steered to the fast cores, and where it was.
+    irqs: Vec<(PathBuf, String)>,
     /// Qualcomm's idle switch and what it said, where the phone has one.
     sleep: Option<(PathBuf, String)>,
     /// What was done, for the log.
@@ -65,14 +104,23 @@ pub struct Boost {
 impl Boost {
     /// Boost the CPUs this phone has.
     pub fn start() -> Boost {
-        Boost::start_in(Path::new(CPUFREQ), Path::new(SLEEP_DISABLED))
+        Boost::start_in(&Places {
+            cpufreq: Path::new(CPUFREQ),
+            sleep: Path::new(SLEEP_DISABLED),
+            devfreq: Path::new(DEVFREQ),
+            interrupts: Path::new(INTERRUPTS),
+            irq: Path::new(IRQ),
+        })
     }
 
-    /// Boost the clusters under `cpufreq` and the idle switch at `sleep`.
-    /// A cluster that cannot be boosted is left as it is and logged; the
-    /// work goes on at whatever speed it gets.
-    fn start_in(cpufreq: &Path, sleep: &Path) -> Boost {
-        let mut boost = Boost { governors: Vec::new(), sleep: None, done: Vec::new() };
+    /// Boost the clusters, the idle switch, the buses to memory and the
+    /// storage, and steer the USB controller's interrupt to the fast cores.
+    /// What cannot be set is left as it is and logged; the work goes on at
+    /// whatever speed it gets. A phone without devfreq or the interrupt
+    /// says nothing of them.
+    fn start_in(at: &Places) -> Boost {
+        let (cpufreq, sleep) = (at.cpufreq, at.sleep);
+        let mut boost = Boost { governors: Vec::new(), buses: Vec::new(), irqs: Vec::new(), sleep: None, done: Vec::new() };
         let policies = match policies(cpufreq) {
             Ok(p) => p,
             Err(e) => {
@@ -113,13 +161,74 @@ impl Boost {
                 }
             }
         }
+        boost.boost_buses(at.devfreq);
+        boost.steer_usb(at.interrupts, at.irq, &fast_cpus_in(cpufreq));
         boost
+    }
+
+    /// Run every bus to memory and the storage under `devfreq` flat out,
+    /// where its device offers the `performance` governor.
+    fn boost_buses(&mut self, devfreq: &Path) {
+        let Ok(entries) = fs::read_dir(devfreq) else { return };
+        let mut names: Vec<String> = entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| is_bus(n)).collect();
+        names.sort();
+        for name in names {
+            let dir = devfreq.join(&name);
+            let offers = fs::read_to_string(dir.join("available_governors")).is_ok_and(|a| a.split_whitespace().any(|g| g == "performance"));
+            if !offers {
+                continue;
+            }
+            let file = dir.join("governor");
+            let Ok(was) = fs::read_to_string(&file).map(|w| w.trim().to_string()) else { continue };
+            if was == "performance" {
+                continue;
+            }
+            match fs::write(&file, "performance") {
+                Ok(()) => {
+                    self.done.push(format!("{name} {was} -> performance"));
+                    self.buses.push((file, was));
+                }
+                Err(e) => self.done.push(format!("{name}: set performance: {e}")),
+            }
+        }
+    }
+
+    /// Steer the USB controller's interrupts, as `interrupts` lists them,
+    /// to `cpus`: what the computer sends is then taken in on a fast core,
+    /// not the slow one the kernel starts them on.
+    fn steer_usb(&mut self, interrupts: &Path, irq: &Path, cpus: &[usize]) {
+        if cpus.is_empty() {
+            return;
+        }
+        let Ok(list) = fs::read_to_string(interrupts) else { return };
+        let to = cpus.iter().map(usize::to_string).collect::<Vec<_>>().join(",");
+        for line in list.lines() {
+            let mut words = line.split_whitespace();
+            let Some(number) = words.next().and_then(|n| n.strip_suffix(':')).and_then(|n| n.parse::<u32>().ok()) else { continue };
+            let Some(name) = words.last().filter(|n| is_usb(n)) else { continue };
+            let file = irq.join(number.to_string()).join("smp_affinity_list");
+            let Ok(was) = fs::read_to_string(&file).map(|w| w.trim().to_string()) else { continue };
+            if was == to {
+                continue;
+            }
+            match fs::write(&file, &to) {
+                Ok(()) => {
+                    self.done.push(format!("interrupt {number} ({name}) on CPUs {was} -> {to}"));
+                    self.irqs.push((file, was));
+                }
+                Err(e) => self.done.push(format!("interrupt {number} ({name}): steer to CPUs {to}: {e}")),
+            }
+        }
     }
 }
 
 impl Drop for Boost {
     fn drop(&mut self) {
-        // Put back in the opposite order: idle first, then the clusters.
+        // Put back in the opposite order: the interrupts, the buses, idle,
+        // then the clusters.
+        for (file, was) in self.irqs.drain(..).rev().chain(self.buses.drain(..).rev()) {
+            let _ = fs::write(file, was);
+        }
         if let Some((file, was)) = self.sleep.take() {
             let _ = fs::write(file, was);
         }
@@ -227,7 +336,8 @@ mod tests {
     #[test]
     fn a_boost_runs_every_cluster_flat_out_and_puts_each_back_as_it_was() {
         let (cpufreq, sleep) = phone("boost", &[("policy0", "walt"), ("policy4", "schedutil"), ("policy7", "performance")], "N");
-        let boost = Boost::start_in(&cpufreq, &sleep);
+        let none = cpufreq.join("none");
+        let boost = Boost::start_in(&Places { cpufreq: &cpufreq, sleep: &sleep, devfreq: &none, interrupts: &none, irq: &none });
         for policy in ["policy0", "policy4", "policy7"] {
             assert_eq!(read(&cpufreq.join(policy).join("scaling_governor")), "performance", "{policy}");
         }
@@ -244,10 +354,71 @@ mod tests {
     #[test]
     fn a_phone_without_the_files_boosts_nothing_and_says_why() {
         let root = std::env::temp_dir().join(format!("skyward-cpu-none-{}", std::process::id()));
-        let boost = Boost::start_in(&root.join("cpufreq"), &root.join("sleep_disabled"));
+        let none = root.join("none");
+        let boost = Boost::start_in(&Places { cpufreq: &root.join("cpufreq"), sleep: &root.join("sleep_disabled"), devfreq: &none, interrupts: &none, irq: &none });
         assert!(boost.governors.is_empty() && boost.sleep.is_none());
         assert_eq!(boost.done.len(), 1);
         assert!(boost.done[0].starts_with("list "), "{:?}", boost.done);
+    }
+
+    #[test]
+    fn a_boost_runs_the_buses_and_storage_flat_out_and_steers_usb_to_the_fast_cores_and_puts_them_back() {
+        let (cpufreq, sleep) = phone("buses", &[("policy0", "walt"), ("policy4", "walt"), ("policy7", "walt")], "Y");
+        for (policy, top, cpus) in [("policy0", "1804800", "0 1 2 3"), ("policy4", "2419200", "4 5 6"), ("policy7", "2841600", "7")] {
+            fs::write(cpufreq.join(policy).join("cpuinfo_max_freq"), format!("{top}\n")).unwrap();
+            fs::write(cpufreq.join(policy).join("related_cpus"), format!("{cpus}\n")).unwrap();
+        }
+        let root = cpufreq.parent().unwrap();
+        let devfreq = root.join("devfreq");
+        for (name, governor, offers) in [
+            ("soc:qcom,cpu-cpu-llcc-bw", "bw_hwmon", "bw_hwmon performance powersave"),
+            ("soc:qcom,cpu-llcc-ddr-bw", "bw_hwmon", "bw_hwmon performance"),
+            ("soc:qcom,cpu0-cpu-l3-lat", "mem_latency", "mem_latency performance"),
+            ("1d84000.ufshc", "simple_ondemand", "simple_ondemand performance"),
+            ("3d00000.qcom,kgsl-3d0", "msm-adreno-tz", "msm-adreno-tz performance"),
+            ("soc:qcom,gpubw", "bw_vbif", "bw_vbif performance"),
+            ("soc:qcom,npu-npu-ddr-bw", "bw_hwmon", "bw_hwmon"),
+        ] {
+            fs::create_dir_all(devfreq.join(name)).unwrap();
+            fs::write(devfreq.join(name).join("governor"), format!("{governor}\n")).unwrap();
+            fs::write(devfreq.join(name).join("available_governors"), format!("{offers}\n")).unwrap();
+        }
+        let interrupts = root.join("interrupts");
+        fs::write(&interrupts, "           CPU0       CPU1\n 32:   1   0   GICv3  32 Level     arch_timer\n215:   9000   0   GICv3 165 Level     a600000.dwc3\n216:   1   0   GICv3 162 Level     dwc3_msm_hs_phy\nIPI0:  5  5  Rescheduling interrupts\n").unwrap();
+        let irq = root.join("irq");
+        for n in ["32", "215", "216"] {
+            fs::create_dir_all(irq.join(n)).unwrap();
+            fs::write(irq.join(n).join("smp_affinity_list"), "0-7\n").unwrap();
+        }
+        let boost = Boost::start_in(&Places { cpufreq: &cpufreq, sleep: &sleep, devfreq: &devfreq, interrupts: &interrupts, irq: &irq });
+        let governor = |name: &str| read(&devfreq.join(name).join("governor"));
+        for name in ["soc:qcom,cpu-cpu-llcc-bw", "soc:qcom,cpu-llcc-ddr-bw", "soc:qcom,cpu0-cpu-l3-lat", "1d84000.ufshc"] {
+            assert_eq!(governor(name), "performance", "{name}");
+        }
+        assert_eq!(governor("3d00000.qcom,kgsl-3d0"), "msm-adreno-tz", "the GPU is left alone");
+        assert_eq!(governor("soc:qcom,gpubw"), "bw_vbif", "and its bus");
+        assert_eq!(governor("soc:qcom,npu-npu-ddr-bw"), "bw_hwmon", "one without performance is left as it is");
+        assert_eq!(read(&irq.join("215/smp_affinity_list")), "4,5,6,7");
+        assert_eq!(read(&irq.join("216/smp_affinity_list")), "0-7", "only the controller's own");
+        assert_eq!(read(&irq.join("32/smp_affinity_list")), "0-7");
+        assert!(boost.done.contains(&"interrupt 215 (a600000.dwc3) on CPUs 0-7 -> 4,5,6,7".to_string()), "{:?}", boost.done);
+        drop(boost);
+        assert_eq!(governor("soc:qcom,cpu-cpu-llcc-bw"), "bw_hwmon");
+        assert_eq!(governor("1d84000.ufshc"), "simple_ondemand");
+        assert_eq!(read(&irq.join("215/smp_affinity_list")), "0-7");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn buses_and_the_usb_interrupt_are_told_by_their_names() {
+        for bus in ["soc:qcom,cpu-cpu-llcc-bw", "soc:qcom,cpu-llcc-ddr-bw", "soc:qcom,cpu4-cpu-l3-lat", "1d84000.ufshc", "soc:qcom,memlat-cpu0", "soc:qcom,cpubw"] {
+            assert!(is_bus(bus), "{bus}");
+        }
+        for other in ["3d00000.qcom,kgsl-3d0", "soc:qcom,gpubw", "soc:qcom,kgsl-busmon", "platform"] {
+            assert!(!is_bus(other), "{other}");
+        }
+        assert!(is_usb("a600000.dwc3") && is_usb("dwc3"));
+        assert!(!is_usb("dwc3_msm_hs_phy") && !is_usb("dwc3-msm"));
     }
 
     #[test]
