@@ -19,6 +19,8 @@ mod android {
     /// The device only ever reads. It stays pointed at the file until the
     /// recovery ends, which is as long as anything mounted from it lasts.
     const READ_ONLY: u32 = 1;
+    /// The device lets go of its file once nothing has it open or mounted.
+    const AUTOCLEAR: u32 = 4;
 
     /// Every field is a plain number or a run of bytes, so the request is
     /// made by zeroing it and filling in what matters.
@@ -67,7 +69,7 @@ mod android {
         config.fd = backing.as_raw_fd() as u32;
         config.info.offset = offset;
         config.info.size_limit = length;
-        config.info.flags = READ_ONLY;
+        config.info.flags = READ_ONLY | AUTOCLEAR;
         if unsafe { libc::ioctl(device.as_raw_fd(), CONFIGURE as libc::Ioctl, &mut config) } < 0 {
             return Err(std::io::Error::last_os_error()).with_context(|| format!("point {} at {}", path.display(), file.display()));
         }

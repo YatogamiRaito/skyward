@@ -1667,14 +1667,22 @@ impl<'a> Pages<'a> {
             self.app.set_update(standing);
         }
         // The WLAN starts off. Without the bundle of the vendor interface's
-        // libraries the supplicant does not start, and the WLAN page says why.
+        // libraries the phone's own supplicant does not start, and the WLAN
+        // page says why. A WLAN whose helpers run from memory opens the
+        // bundle only while it copies them, and runs a supplicant the
+        // recovery carries: the bundle lies on a partition an install
+        // writes anew, which it would otherwise hold.
         if let Some(w) = &cfg.wlan {
             self.app.state.wlan = Some(Wlan::default());
             let modules = cfg.modules.sources.iter().map(|s| skyward_modules::source_dir(s)).collect::<Result<Vec<_>>>()?;
-            let libraries = secure::libraries().unwrap_or_else(|e| {
-                let _ = skyward_sys::kmsg(&format!("the vendor interface's libraries are not open: {e:#}"));
+            let libraries = if w.helpers.is_empty() {
+                secure::libraries().unwrap_or_else(|e| {
+                    let _ = skyward_sys::kmsg(&format!("the vendor interface's libraries are not open: {e:#}"));
+                    None
+                })
+            } else {
                 None
-            });
+            };
             self.wlan = Some(wlan::Worker::start(w.clone(), modules, libraries, self.servers.clone())?);
         }
         self.scanned_at = Instant::now();

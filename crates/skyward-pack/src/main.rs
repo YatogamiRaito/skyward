@@ -62,6 +62,11 @@ enum Cmd {
         /// The device configuration, devices/<codename>.toml.
         #[arg(long)]
         config: PathBuf,
+        /// A wpa_supplicant linked statically, which the recovery carries
+        /// for a phone whose own does not run inside it, as the device
+        /// configuration's [wlan] supplicant names it.
+        #[arg(long)]
+        supplicant: Option<PathBuf>,
         /// The UI typeface.
         #[arg(long)]
         font: PathBuf,
@@ -154,7 +159,7 @@ fn main() -> Result<()> {
             img.kernel = BootImage::read(&kernel)?.kernel;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, binary, system_init, config, font, font_license, mono, mono_license, kernel, dtb, recovery_dtbo, recovery_fstab, read_only, out } => {
+        Cmd::Recovery { stock, binary, system_init, config, supplicant, font, font_license, mono, mono_license, kernel, dtb, recovery_dtbo, recovery_fstab, read_only, out } => {
             let size = partition_size(&stock)?;
             let mut img = BootImage::read(&stock)?;
             let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
@@ -212,6 +217,20 @@ fn main() -> Result<()> {
                 rd.link(paths::REBOOT, recovery)?;
             }
             rd.add(paths::SYSTEM_INIT, 0o755, read(&system_init)?)?;
+            // A configuration that names the supplicant the recovery carries
+            // has it carried, and one given is carried only where named.
+            let carried = format!("/{}", paths::SUPPLICANT);
+            let named = device.wlan.as_ref().is_some_and(|w| w.supplicant == carried);
+            match (&supplicant, named) {
+                (Some(path), true) => {
+                    let data = read(path)?;
+                    anyhow::ensure!(data.starts_with(b"\x7fELF"), "{} is not a program", path.display());
+                    rd.add(paths::SUPPLICANT, 0o755, data)?;
+                }
+                (None, true) => anyhow::bail!("{} names {carried} as its supplicant, and no --supplicant is given", config.display()),
+                (Some(_), false) => anyhow::bail!("--supplicant is given, and {} does not name {carried} as its supplicant", config.display()),
+                (None, false) => {}
+            }
             rd.add(paths::CONFIG, 0o644, read(&config)?)?;
             rd.add(paths::FONT, 0o644, read(&font)?)?;
             if let Some(table) = &recovery_fstab {

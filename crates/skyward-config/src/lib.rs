@@ -39,6 +39,9 @@ pub mod ramdisk {
     /// which Skyward puts in that system's init_boot image: linked
     /// statically, since it runs before any system's libraries are there.
     pub const SYSTEM_INIT: &str = "skyward/system-init";
+    /// A wpa_supplicant the recovery carries, for a phone whose own does
+    /// not run inside it: linked statically, so that it holds no partition.
+    pub const SUPPLICANT: &str = "skyward/bin/wpa_supplicant";
     /// The commands install scripts written for other recoveries run that
     /// Skyward answers itself: 7za, avbctl, resetprop and zstd, which a
     /// stock recovery does not carry, and unzip, whose stock version holds
@@ -168,8 +171,22 @@ pub struct Wlan {
     pub libraries: Vec<String>,
     /// The service it registers with the service directory as it starts,
     /// which the directory takes only from a program the running system
-    /// describes.
-    pub service: String,
+    /// describes. A supplicant the recovery carries itself registers none.
+    #[serde(default)]
+    pub service: Option<String>,
+    /// Programs of the phone's own the driver needs running before it
+    /// brings the chip up, as the phone's init starts them, in this order.
+    /// Each runs from a copy in memory, with copies of the libraries it
+    /// asks for, so that nothing the WLAN runs holds a partition an install
+    /// writes anew.
+    #[serde(default)]
+    pub helpers: Vec<Helper>,
+    /// A partition mounted read-only where the phone's own table mounts it
+    /// while the driver comes up, and unmounted after: what the chip's
+    /// companions, such as the network accelerator the driver checks for,
+    /// load their firmware from.
+    #[serde(default)]
+    pub firmware_partition: Option<String>,
     /// The page the stock system asks over plain HTTP to tell whether a
     /// network reaches the internet, which answers 204 with nothing.
     pub probe: String,
@@ -180,6 +197,20 @@ pub struct Wlan {
 pub struct Write {
     pub path: String,
     pub value: String,
+    /// How long, in milliseconds, what the write starts is given before
+    /// the next step, where nothing can be asked whether it has ended.
+    #[serde(default)]
+    pub wait_ms: u64,
+}
+
+/// A program of the phone's own, started as its init starts it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Helper {
+    /// Where the phone keeps it.
+    pub path: String,
+    /// What it is given after its path.
+    #[serde(default)]
+    pub args: Vec<String>,
 }
 
 /// The partition holding the firmware images of a phone's processors and
@@ -686,6 +717,12 @@ impl DeviceConfig {
         }
         if let Some(wlan) = &cfg.wlan {
             ensure!(wlan.probe.starts_with("http://"), "[wlan] probe: {} is not a plain HTTP address", wlan.probe);
+            for helper in &wlan.helpers {
+                ensure!(from_the_top(Path::new(&helper.path)), "[wlan] helpers: {} is not an absolute path", helper.path);
+            }
+            if let Some(partition) = &wlan.firmware_partition {
+                ensure!(!partition.is_empty() && !partition.contains('/'), "[wlan] firmware_partition: {partition} is not a partition's name");
+            }
             for file in &wlan.firmware {
                 let name = Path::new(&file.name);
                 let plain = name.components().all(|c| matches!(c, std::path::Component::Normal(_)));
@@ -837,7 +874,7 @@ mod tests {
         assert_eq!(cfg.modules.load, ["synaptics_tcm2"]);
         assert_eq!(
             cfg.touch.writes,
-            [Write { path: "/sys/class/touch/touch_dev/enable_touch_raw".into(), value: "0".into() }],
+            [Write { path: "/sys/class/touch/touch_dev/enable_touch_raw".into(), value: "0".into(), wait_ms: 0 }],
             "its controller reports positions itself"
         );
         assert_eq!(cfg.firmware, Some(FirmwarePartition { partition: "modem".into() }));
@@ -1034,14 +1071,29 @@ mod tests {
         let cfg = DeviceConfig::parse(include_str!("../../../devices/ishtar.toml")).unwrap();
         let wlan = cfg.wlan.expect("the 13 Ultra's WLAN is described");
         assert_eq!(wlan.modules, ["qca_cld3_kiwi_v2"]);
-        assert_eq!(wlan.writes, [Write { path: "/sys/kernel/cnss/fs_ready".into(), value: "1".into() }]);
+        assert_eq!(wlan.writes, [Write { path: "/sys/kernel/cnss/fs_ready".into(), value: "1".into(), wait_ms: 0 }]);
         assert_eq!(wlan.firmware[0].partition, None);
         assert_eq!(wlan.firmware[1].partition.as_deref(), Some("persist"));
         assert_eq!(wlan.firmware[1].path, "kiwi_v2/wlan_mac.bin");
         assert_eq!(wlan.interface, "wlan0");
-        assert_eq!(wlan.service, "android.hardware.wifi.supplicant.ISupplicant/default");
+        assert_eq!(wlan.service.as_deref(), Some("android.hardware.wifi.supplicant.ISupplicant/default"));
         assert_eq!(wlan.probe, "http://connect.rom.miui.com/generate_204");
         assert_eq!(cfg.update.expect("its update server is known").server, "https://update.miui.com/updates/miotaV3.php");
+    }
+
+    #[test]
+    fn r8q_brings_its_wlan_up_from_memory_with_a_supplicant_of_its_own() {
+        let cfg = DeviceConfig::parse(include_str!("../../../devices/r8q.toml")).unwrap();
+        let wlan = cfg.wlan.expect("the S20 FE's WLAN is described");
+        assert!(wlan.modules.is_empty(), "the driver is built into the kernel");
+        assert_eq!(wlan.firmware_partition.as_deref(), Some("apnhlos"));
+        let helpers: Vec<&str> = wlan.helpers.iter().map(|h| h.path.as_str()).collect();
+        assert_eq!(helpers, ["/vendor/bin/qrtr-ns", "/vendor/bin/cnss-daemon"], "the name service first");
+        let writes: Vec<&str> = wlan.writes.iter().map(|w| w.path.as_str()).collect();
+        assert_eq!(writes, ["/dev/ipa", "/sys/kernel/cnss/fs_ready", "/dev/wlan"], "the accelerator before the chip, the driver last");
+        assert_eq!(wlan.supplicant, format!("/{}", ramdisk::SUPPLICANT));
+        assert_eq!(wlan.service, None);
+        assert!(cfg.selinux.permissive.iter().any(|d| d == "kernel"), "the bundle opens over a loop device");
     }
 
     #[test]
@@ -1050,7 +1102,7 @@ mod tests {
         assert!(cfg.modules.sources.iter().any(|s| s == "system_dlkm"), "the kernel's own modules are a source");
         let wlan = cfg.wlan.expect("the 17 Ultra's WLAN is described");
         assert_eq!(wlan.modules, ["rfkill", "qca_cld3_peach_v2"]);
-        assert_eq!(wlan.writes, [Write { path: "/sys/kernel/cnss/fs_ready".into(), value: "1".into() }]);
+        assert_eq!(wlan.writes, [Write { path: "/sys/kernel/cnss/fs_ready".into(), value: "1".into(), wait_ms: 0 }]);
         assert!(wlan.firmware.is_empty(), "the vendor's own links reach its settings and persist's MAC address");
         assert_eq!(wlan.libraries, ["/system/lib64", "/vendor/lib64"], "the recovery's own libraries come first");
         assert_eq!(wlan.probe, "http://connect.rom.miui.com/generate_204", "as the stock system asks it");

@@ -4,7 +4,7 @@
 //! stand each time that changes.
 
 use anyhow::{bail, ensure, Context, Result};
-use skyward_config::{Firmware, Wlan as Config};
+use skyward_config::{Firmware, Helper, Wlan as Config};
 use skyward_net::dhcp::{self, Kept, Lease};
 use skyward_net::http::Servers;
 use skyward_net::iface;
@@ -26,6 +26,19 @@ use std::time::{Duration, Instant};
 /// The first folder the firmware loader looks in that a recovery can
 /// write.
 const FIRMWARE: &str = "/etc/firmware";
+
+/// Where the helpers the driver needs run from, with the libraries they
+/// ask for: copies in memory, which hold no partition.
+const HELPERS: &str = "/skyward/run/wlan";
+
+/// Where the phone keeps the libraries of its vendor partition, and where
+/// the recovery keeps its own, which its loader looks in by itself.
+const VENDOR_LIBRARIES: &str = "/vendor/lib64";
+const OWN_LIBRARIES: &str = "/system/lib64";
+
+/// How long a helper is given to open what the next one, or the driver,
+/// talks to it over.
+const HELPER_SETTLE: Duration = Duration::from_millis(500);
 
 /// Where a partition a firmware file is read from is mounted meanwhile.
 const PARTITIONS: &str = "/skyward/wlan";
@@ -109,7 +122,7 @@ impl Worker {
         let (inbox, asked) = worker::telling().context("make the WLAN thread's inbox")?;
         let back = inbox.clone();
         let worker = worker::Worker::start("wlan", move |tell| {
-            let mut s = Station { cfg, modules, libraries, servers, state: Wlan::default(), running: None, back, tell };
+            let mut s = Station { cfg, modules, libraries, servers, state: Wlan::default(), running: None, helpers: Vec::new(), back, tell };
             s.run(&asked);
         })?;
         Ok(Worker { inbox, worker })
@@ -203,6 +216,9 @@ struct Station {
     servers: Servers,
     state: Wlan,
     running: Option<Running>,
+    /// The helpers the driver needs, which run from when it first comes up
+    /// for as long as the recovery does, the WLAN on or off.
+    helpers: Vec<Child>,
     /// What a thread asking for an address, or looking how far the
     /// network reaches, answers to: the thread's own inbox.
     back: Teller<Inbox>,
@@ -300,8 +316,8 @@ impl Station {
         }
     }
 
-    fn start(&self) -> Result<Running> {
-        bring_up(&self.cfg, &self.modules)?;
+    fn start(&mut self) -> Result<Running> {
+        bring_up(&self.cfg, &self.modules, &mut self.helpers)?;
         let mut child = start_supplicant(&self.cfg, self.libraries.as_deref())?;
         let socket = Path::new(HOME).join("sockets").join(&self.cfg.interface);
         let connected = (|| -> Result<(Control, Control)> {
@@ -624,8 +640,8 @@ impl Station {
 }
 
 /// Load the driver where its interface is not there yet, and bring the
-/// interface up.
-fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
+/// interface up. The helpers it needs are started into `helpers`.
+fn bring_up(cfg: &Config, modules: &[PathBuf], helpers: &mut Vec<Child>) -> Result<()> {
     let net = Path::new("/sys/class/net").join(&cfg.interface);
     if !net.exists() {
         for file in &cfg.firmware {
@@ -634,15 +650,36 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
         for path in skyward_modules::load(modules, &cfg.modules)? {
             skyward_sys::kmsg(&format!("loaded {}", path.display()))?;
         }
-        for w in &cfg.writes {
-            fs::write(&w.path, &w.value).with_context(|| format!("write {} to {}", w.value, w.path))?;
+        // Mounted only for as long as the driver takes to come up, and only
+        // where nothing else had it mounted already.
+        let firmware = match &cfg.firmware_partition {
+            Some(partition) => {
+                let at = skyward_block::fstab::partition(partition)?
+                    .with_context(|| format!("the phone's own table does not mount {partition}"))?
+                    .mount_point;
+                let mounted_here = !skyward_block::mount::is_mount_point(Path::new(&at))?;
+                let at = skyward_block::fstab::mount(partition)?;
+                mounted_here.then_some(at)
+            }
+            None => None,
+        };
+        let came_up = (|| -> Result<()> {
+            if helpers.is_empty() {
+                *helpers = start_helpers(&cfg.helpers)?;
+            }
+            for w in &cfg.writes {
+                fs::write(&w.path, &w.value).with_context(|| format!("write {} to {}", w.value, w.path))?;
+                thread::sleep(Duration::from_millis(w.wait_ms));
+            }
+            wait_for(&net, &cfg.interface)
+        })();
+        if let Some(Err(e)) = firmware.map(|at| skyward_block::mount::umount(&at)) {
+            skyward_sys::kmsg(&format!("the WLAN's firmware partition stays mounted: {e:#}"))?;
         }
+        came_up?;
     }
+    wait_for(&net, &cfg.interface)?;
     let until = Instant::now() + INTERFACE_WAIT;
-    while !net.exists() {
-        ensure!(Instant::now() < until, "the driver made no {} in {} seconds", cfg.interface, INTERFACE_WAIT.as_secs());
-        thread::sleep(INTERFACE_POLL);
-    }
     // The driver makes its interface before it will take it up: on a cold
     // start it is still handing the chip its firmware, and the open answers
     // busy until that ends, seconds after the interface appears. Waiting
@@ -655,6 +692,65 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
             Err(_) => thread::sleep(INTERFACE_POLL),
         }
     }
+}
+
+/// Wait for the driver to make the interface at `net`.
+fn wait_for(net: &Path, interface: &str) -> Result<()> {
+    let until = Instant::now() + INTERFACE_WAIT;
+    while !net.exists() {
+        ensure!(Instant::now() < until, "the driver made no {interface} in {} seconds", INTERFACE_WAIT.as_secs());
+        thread::sleep(INTERFACE_POLL);
+    }
+    Ok(())
+}
+
+/// Copy the helpers and the libraries they ask for into memory, from the
+/// vendor partition and the bundle of the vendor interface's libraries,
+/// the bundle open only meanwhile; then start them, in order.
+fn start_helpers(wanted: &[Helper]) -> Result<Vec<Child>> {
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (bin, lib) = (Path::new(HELPERS).join("bin"), Path::new(HELPERS).join("lib"));
+    for dir in [&bin, &lib] {
+        fs::create_dir_all(dir).with_context(|| format!("make {}", dir.display()))?;
+    }
+    let bundle = crate::secure::libraries()?;
+    let copied = (|| -> Result<Vec<PathBuf>> {
+        let folders: Vec<PathBuf> = std::iter::once(PathBuf::from(VENDOR_LIBRARIES)).chain(bundle.clone()).collect();
+        let mut programs = Vec::new();
+        for helper in wanted {
+            let from = Path::new(&helper.path);
+            let to = bin.join(from.file_name().with_context(|| format!("{} names no file", helper.path))?);
+            fs::copy(from, &to).with_context(|| format!("copy {} to {}", from.display(), to.display()))?;
+            fs::set_permissions(&to, fs::Permissions::from_mode(0o755)).with_context(|| format!("let {} run", to.display()))?;
+            for library in skyward_programs::loaded::taken(from, &folders, Path::new(OWN_LIBRARIES))? {
+                let into = lib.join(library.file_name().expect("a library is a file"));
+                if !into.exists() {
+                    fs::copy(&library, &into).with_context(|| format!("copy {} to {}", library.display(), into.display()))?;
+                }
+            }
+            programs.push(to);
+        }
+        Ok(programs)
+    })();
+    crate::secure::close_libraries()?;
+    let mut started = Vec::new();
+    for (helper, program) in wanted.iter().zip(copied?) {
+        let child = Process::new(&program)
+            .args(&helper.args)
+            .env("LD_LIBRARY_PATH", &lib)
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| format!("start {}", program.display()))?;
+        skyward_sys::kmsg(&format!("the WLAN's helper {} runs from memory", helper.path))?;
+        started.push(child);
+        thread::sleep(HELPER_SETTLE);
+    }
+    Ok(started)
 }
 
 /// Whether what the driver answered says it has the interface but is not

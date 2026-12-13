@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 /// Where a phone keeps the bundles of shared libraries its own partitions
 /// were built against.
-const BUNDLE_DIRS: [&str; 4] = ["/mnt/system_ext/apex", "/mnt/system/system/apex", "/mnt/product/apex", "/vendor/apex"];
+const BUNDLE_DIRS: [&str; 5] =
+    ["/mnt/system_ext/apex", "/mnt/system/system/apex", "/mnt/system/system/system_ext/apex", "/mnt/product/apex", "/vendor/apex"];
 
 /// The file inside a bundle that holds its filesystem. It is stored whole,
 /// so the bundle can be opened where it lies.
@@ -161,6 +162,18 @@ fn describe_hardware(wanted: &[String]) -> Result<String> {
 pub fn libraries() -> Result<Option<PathBuf>> {
     let Some(version) = skyward_sys::prop(VENDOR_INTERFACE) else { return Ok(None) };
     Ok(bundle(&format!("com.android.vndk.v{version}"))?.map(|at| at.join(BUNDLE_LIBS)))
+}
+
+/// Close the bundle [`libraries`] opens, where it is open, so that nothing
+/// holds the partition it lies on: its loop device lets go of the file as
+/// it is unmounted.
+pub fn close_libraries() -> Result<()> {
+    let Some(version) = skyward_sys::prop(VENDOR_INTERFACE) else { return Ok(()) };
+    let at = Path::new(BUNDLE_MOUNT).join(format!("com.android.vndk.v{version}"));
+    if skyward_block::mount::is_mount_point(&at)? {
+        skyward_block::mount::umount(&at)?;
+    }
+    Ok(())
 }
 
 /// Open the bundle of this name where it lies, and give where it is. A

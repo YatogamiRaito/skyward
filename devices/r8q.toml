@@ -90,10 +90,46 @@ efs = ["efs", "sec_efs", "persist", "modemst1", "modemst2", "fsg", "fsc"]
 # measured (A1b): adbd aborted (signal 6) within 30 ms of every start, so USB never came up. It starts as
 # root and moves its shell to su (--root_seclabel=u:r:su:s0), a transition a user build's policy grants
 # adbd only in userdebug; the check is adbd's own. su: the domain of adbd's root shell.
-permissive = ["recovery", "adbd", "su"]
+# measured (2026-12-13): a loop device read nothing (I/O error at sector 2) with the kernel enforcing,
+# and read with it permissive: the kernel's loop thread uses the descriptor of whoever set the device
+# up, which the policy lets it do for apexd and vold only. kernel: what opens the bundle of the vendor
+# interface's libraries, which the WLAN's helpers take theirs from.
+permissive = ["recovery", "adbd", "su", "kernel"]
 
 # Not written yet:
 #   [haptics]: Samsung vibration is /sys/class/timed_output/vibrator (timed_output). Skyward only
 #              uses kernel force-feedback events; needs a code change (K10).
-#   [wlan]:    a later phase.
 #   [stock]:   skyward-pack stock only reads Xiaomi payload.bin; the Samsung recovery.img is given by hand.
+
+# measured (2026-12-13, by hand in the recovery, all in memory; D:\s20fe\analiz, "Wi-Fi: r8q'da WLAN
+# açıldı"). The driver (qca_cld, QCA6390 on PCIe) is built into the kernel, so there is nothing to load.
+# Its firmware (qca6390/amss20.bin, regdb.bin, bdwlan.elf, m3.bin) the kernel hands to ueventd, which
+# reads it from /vendor/firmware/, so nothing is placed. In order:
+# - apnhlos, where the phone's table mounts it (/vendor/firmware_mnt), and "1" to /dev/ipa: the network
+#   accelerator loads its firmware from there and comes up. Without it the driver finds the accelerator
+#   and its memory protection out of step with its own and stops at once ("Failed to probe host
+#   driver, err = -14"); and it tries only once a start.
+# - qrtr-ns before fs_ready: in 4.19 the name service the driver finds the chip's firmware through runs
+#   outside the kernel; started after, the driver never hears of it. cnss-daemon: without it the
+#   firmware never asks for its memory. Both run from copies in memory, so that a ROM installed over the
+#   WLAN can take /vendor apart; cnss-daemon's libbinder and libnl are taken from the VNDK v30 bundle.
+#   rmt_storage is never started: it writes the modem's partitions.
+# - fs_ready: the chip calibrates for about 4 s; then ON to /dev/wlan, which returns once wlan0 is made.
+# The phone's own wpa_supplicant registers with hwservicemanager, which the recovery has not, and ends
+# without /dev/hwbinder or waits forever for it; the recovery carries its own (2.11, linked statically).
+# The MAC address is the driver's default: nothing is read from efs.
+[wlan]
+modules = []
+firmware_partition = "apnhlos"
+helpers = [
+    { path = "/vendor/bin/qrtr-ns", args = ["-f"] },
+    { path = "/vendor/bin/cnss-daemon", args = ["-n", "-l"] },
+]
+writes = [
+    { path = "/dev/ipa", value = "1", wait_ms = 1000 },
+    { path = "/sys/kernel/cnss/fs_ready", value = "1", wait_ms = 8000 },
+    { path = "/dev/wlan", value = "ON" },
+]
+interface = "wlan0"
+supplicant = "/skyward/bin/wpa_supplicant"
+probe = "http://connectivitycheck.gstatic.com/generate_204"
