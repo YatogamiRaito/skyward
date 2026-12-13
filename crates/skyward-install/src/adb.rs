@@ -345,11 +345,22 @@ struct Stream {
     /// before the computer gives some back, in place of `writable`; less
     /// than nothing after a write bigger than what was left.
     room: Option<i64>,
+    /// The room given as the stream was taken: once `room` is back to it,
+    /// the computer has taken everything written.
+    granted: Option<i64>,
 }
 
 impl Stream {
     fn new(remote: u32, room: Option<i64>) -> Stream {
-        Stream { remote, writable: true, room }
+        Stream { remote, writable: true, room, granted: room }
+    }
+
+    /// Whether the computer has taken everything written so far.
+    fn all_taken(&self) -> bool {
+        match (self.room, self.granted) {
+            (Some(room), Some(granted)) => room >= granted,
+            _ => self.writable,
+        }
     }
 
     fn may_write(&self) -> bool {
@@ -444,6 +455,12 @@ impl<L: Link> Connection<L> {
         self.arrived.clear();
         self.arrived_at = 0;
         self.last = None;
+    }
+
+    /// Whether acknowledgements are delayed on this connection, as both
+    /// CNXNs offered.
+    pub fn delayed(&self) -> bool {
+        self.delayed
     }
 
     /// The endpoints back, once the connection is done with.
@@ -815,9 +832,19 @@ impl<L: Link> Connection<L> {
             self.take_asked(None)?;
         }
         self.write_stream(message)?;
+        // Closed only once the computer has taken the message. Without
+        // delayed acknowledgements the next OKAY says so, every write before
+        // having waited for its own; with them, OKAYs of requests written
+        // earlier may still be on their way, so it is once all the room
+        // is given back.
         loop {
             match self.incoming()? {
-                Incoming::Ready(_) => break,
+                Incoming::Ready(given) => {
+                    self.mark_writable(given);
+                    if self.stream.is_none_or(|s| s.all_taken()) {
+                        break;
+                    }
+                }
                 Incoming::Data(_) => {}
             }
         }
@@ -875,6 +902,15 @@ mod tests {
         delayed: bool,
         /// How much more the phone lets it send, where they are.
         room: i64,
+        /// Where set, the OKAYs of requests are all held back until the
+        /// phone says it is done, and come just before the OKAY of that.
+        hold_okays: bool,
+        released: bool,
+        /// Bytes ever said to the phone, and read by it; where the OKAY of
+        /// the message that ends serving ends among them.
+        said: usize,
+        read_by_phone: usize,
+        done_okay_end: Option<usize>,
         /// The most it had sent and the phone not taken yet.
         most_unacked: i64,
     }
@@ -962,6 +998,11 @@ mod tests {
                 late: 0,
                 delayed: false,
                 room: 0,
+                hold_okays: false,
+                released: false,
+                said: 0,
+                read_by_phone: 0,
+                done_okay_end: None,
                 most_unacked: 0,
             }
         }
@@ -980,6 +1021,9 @@ mod tests {
         }
 
         fn say_late_okays(&mut self) {
+            if self.hold_okays && !self.released {
+                return;
+            }
             for _ in 0..std::mem::take(&mut self.late) {
                 let okay = self.okay(8);
                 self.say(okay);
@@ -997,6 +1041,7 @@ mod tests {
         }
 
         fn say(&mut self, packet: Packet) {
+            self.said += HEADER_LEN + packet.payload.len();
             self.to_phone.extend_from_slice(&packet.header(VERSION));
             self.to_phone.extend_from_slice(&packet.payload);
         }
@@ -1051,11 +1096,18 @@ mod tests {
                 WRTE => {
                     let block_coming = self.sending || !self.queue.is_empty();
                     let request = p.payload.as_slice() != DONE && p.payload.as_slice() != FAILED;
-                    if self.okays_late && request && block_coming {
+                    if (self.hold_okays && request) || (self.okays_late && request && block_coming) {
                         self.late += 1;
                     } else {
+                        if !request {
+                            self.released = true;
+                            self.say_late_okays();
+                        }
                         let okay = self.okay(p.payload.len());
                         self.say(okay);
+                        if !request {
+                            self.done_okay_end = Some(self.said);
+                        }
                     }
                     match p.payload.as_slice() {
                         m if m == DONE || m == FAILED => {
@@ -1081,6 +1133,10 @@ mod tests {
                     assert!(p.payload.is_empty(), "an OKAY with a payload where acknowledgements are not delayed");
                     self.sending = false;
                 }
+                CLSE if self.ended.is_some() => {
+                    let end = self.done_okay_end.expect("the message that ended serving was taken");
+                    assert!(self.read_by_phone >= end, "the phone closed the stream before it heard the computer take its message");
+                }
                 _ => {}
             }
         }
@@ -1098,9 +1154,15 @@ mod tests {
             if self.to_phone.is_empty() {
                 return Err(io::Error::other("the phone waits for what the computer will never send"));
             }
-            let n = buf.len().min(self.to_phone.len());
+            let mut n = buf.len().min(self.to_phone.len());
+            if self.hold_okays && self.to_phone.len() >= HEADER_LEN {
+                // A packet a read, so what was read is what the phone heard.
+                let header = Header::parse(&self.to_phone[..HEADER_LEN].try_into().unwrap()).unwrap();
+                n = n.min(HEADER_LEN + header.len as usize);
+            }
             buf[..n].copy_from_slice(&self.to_phone[..n]);
             self.to_phone.drain(..n);
+            self.read_by_phone += n;
             Ok(n)
         }
 
@@ -1233,6 +1295,22 @@ mod tests {
                 assert!(computer.most_unacked > 4 * offer.block_size as i64, "the computer sent blocks ahead without waiting for each to be taken");
             }
         }
+    }
+
+    #[test]
+    fn with_delayed_acknowledgements_the_stream_closes_only_once_the_computer_took_everything() {
+        let (mut conn, package, offer) = serving(40, true);
+        delay(&mut conn);
+        conn.link.hold_okays = true;
+        for index in 0..offer.blocks() {
+            read(&mut conn, &offer, &package, index);
+            conn.bring_next();
+        }
+        assert!(conn.link.late > 0, "OKAYs of requests are still to come as the phone ends");
+        conn.finish().unwrap();
+        let computer = conn.into_link();
+        assert_eq!(computer.ended, Some((*DONE, 0)));
+        assert!(computer.done_okay_end.is_some_and(|end| computer.read_by_phone >= end));
     }
 
     #[test]

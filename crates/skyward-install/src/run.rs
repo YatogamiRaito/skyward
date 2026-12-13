@@ -114,7 +114,7 @@ impl Installer {
         let shared = Arc::new(Shared::default());
         let theirs = shared.clone();
         let worker = Worker::start("installer", move |events| {
-            let mut ctx = Context { events, commands: command_rx, shared: theirs, detach: Some(detach), options, origin, pace: Pace::Off };
+            let mut ctx = Context { events, commands: command_rx, shared: theirs, detach: Some(detach), options, origin, pace: Pace::Off, link: Vec::new() };
             let outcome = work(&mut ctx);
             let _ = kmsg(&format!("install: {outcome:?}"));
             ctx.send(Event::Finished(outcome));
@@ -189,6 +189,8 @@ struct Context {
     options: Options,
     origin: Origin,
     pace: Pace,
+    /// How the package comes over the cable, for the timeline.
+    link: Vec<String>,
 }
 
 /// The CPUs and the timeline of an install: ready once a package is
@@ -221,7 +223,7 @@ impl Context {
             Origin::File => "file",
             Origin::Asked { .. } => "asked",
         };
-        let recorder = timeline::Recorder::start(fetched, size, origin, boost.done.clone());
+        let recorder = timeline::Recorder::start(fetched, size, origin, boost.done.clone(), self.link.clone());
         let recorder = recorder.map_err(|e| kmsg(&format!("install: no timeline: {e:#}"))).ok();
         self.pace = Pace::Running { boost: Box::new(boost), recorder };
     }
@@ -274,6 +276,9 @@ enum Done {
 /// package was read.
 fn receive(ctx: &mut Context, mut conn: Connection<Endpoints>, offer: Offer, rescue: bool) -> (Outcome, Connection<Endpoints>) {
     let _ = kmsg(&format!("install: {} bytes offered in blocks of {}", offer.size, offer.block_size));
+    let acks = format!("adb acknowledgements {}", if conn.delayed() { "delayed" } else { "one at a time" });
+    let _ = kmsg(&format!("install: {acks}"));
+    ctx.link = vec![acks];
     let ending = |outcome: &Outcome| match (rescue, outcome) {
         (true, Outcome::Installed { .. } | Outcome::Flashed { .. } | Outcome::Ran { .. } | Outcome::SystemInstalled { .. }) | (false, _) => adb::DONE,
         (true, _) => adb::FAILED,

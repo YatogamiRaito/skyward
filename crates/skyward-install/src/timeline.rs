@@ -79,6 +79,9 @@ struct Timeline<'a> {
     package_bytes: u64,
     /// What was done to the CPUs for the install.
     cpu_boost: &'a [String],
+    /// How the package came over the cable: whether adb's
+    /// acknowledgements were delayed.
+    link: &'a [String],
     outcome: &'a str,
     total_ms: u64,
     fetched_bytes: u64,
@@ -98,6 +101,7 @@ pub struct Recorder {
     origin: String,
     package_bytes: u64,
     cpu_boost: Vec<String>,
+    link: Vec<String>,
     stop: Arc<AtomicBool>,
     thread: JoinHandle<Vec<Sample>>,
     /// The program whose threads are sampled; 0 for none.
@@ -114,7 +118,7 @@ impl Recorder {
     /// Begin sampling an install of a package of `package_bytes` from
     /// `origin`, whose blocks `fetched` counts; what it counted before, as
     /// the package was looked at, is left out.
-    pub fn start(fetched: Fetched, package_bytes: u64, origin: &str, cpu_boost: Vec<String>) -> Result<Recorder> {
+    pub fn start(fetched: Fetched, package_bytes: u64, origin: &str, cpu_boost: Vec<String>, link: Vec<String>) -> Result<Recorder> {
         let started = Instant::now();
         let before = fetched.now();
         let started_unix_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
@@ -144,7 +148,7 @@ impl Recorder {
                 }
             })
             .context("start the install's timeline")?;
-        Ok(Recorder { started, started_unix_ms, origin: origin.to_string(), package_bytes, cpu_boost, stop, thread, program })
+        Ok(Recorder { started, started_unix_ms, origin: origin.to_string(), package_bytes, cpu_boost, link, stop, thread, program })
     }
 
     /// Stop sampling as the install comes to `outcome`, and keep the
@@ -162,6 +166,7 @@ impl Recorder {
             origin: &self.origin,
             package_bytes: self.package_bytes,
             cpu_boost: &self.cpu_boost,
+            link: &self.link,
             outcome,
             total_ms,
             fetched_bytes,
@@ -364,6 +369,7 @@ mod tests {
             origin: "computer",
             package_bytes: 8_000_000,
             cpu_boost: &["policy0 walt -> performance".into()],
+            link: &["adb acknowledgements delayed".into()],
             outcome: "Ran",
             total_ms: 4000,
             fetched_bytes: 8_000_000,
@@ -405,7 +411,7 @@ mod tests {
     #[test]
     fn a_recorder_samples_until_it_finishes() {
         let fetched = Fetched::default();
-        let recorder = Recorder::start(fetched, 10, "file", Vec::new()).unwrap();
+        let recorder = Recorder::start(fetched, 10, "file", Vec::new(), Vec::new()).unwrap();
         thread::sleep(Duration::from_millis(250));
         recorder.stop.store(true, Ordering::Relaxed);
         let samples = recorder.thread.join().unwrap();
