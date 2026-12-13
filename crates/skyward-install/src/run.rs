@@ -4,10 +4,10 @@
 //! handed back to adb after; a file on the phone is read where it is, and
 //! a package the system left on a partition through the map of its blocks.
 
-use crate::adb::{self, Connection, Offer, Service};
+use crate::adb::{self, Connection, Link, Offer, Service};
 use crate::asked::Asked;
 use crate::blockmap::BlockMap;
-use crate::ffs::{Endpoints, Shared, Usb};
+use crate::ffs::{Shared, Usb};
 use crate::fuse::{self, Fault, LocalFile, Mount};
 use crate::image::{self, Image, ImageKind, Layout, Place, Target};
 use crate::keep::Kept;
@@ -30,7 +30,8 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -65,6 +66,10 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 pub struct Installer {
     commands: Sender<Command>,
     shared: Arc<Shared>,
+    /// Stops waiting for a computer on the WLAN.
+    stop: Arc<AtomicBool>,
+    /// How the screen answers a computer asking to be let in.
+    pairs: Sender<bool>,
     /// The screen lets it go once it has finished.
     worker: Worker<Event>,
 }
@@ -95,6 +100,19 @@ impl Installer {
         })
     }
 
+    /// Listen at `address` on the WLAN for `adb sideload`, from a thread of
+    /// its own, for at most [`NETWORK_WAIT`]: a computer is let in only
+    /// with a key the screen allowed, which [`Event::Pair`] asks about.
+    /// Packages it sends install as for [`Installer::start`].
+    pub fn listen(address: std::net::SocketAddr, detach: Detach, options: Options) -> Result<Installer> {
+        Installer::spawn(Origin::Computer, detach, options, move |ctx| run_network(ctx, address))
+    }
+
+    /// Whether the computer [`Event::Pair`] asked about is let in.
+    pub fn pair(&self, allow: bool) {
+        let _ = self.pairs.send(allow);
+    }
+
     /// Take USB over and wait for `adb rescue`, from a thread of its own:
     /// packages it sends are installed as for [`Installer::start`], what
     /// the phone is is answered, and erasing all user data is asked of the
@@ -111,15 +129,29 @@ impl Installer {
         work: impl FnOnce(&mut Context) -> Outcome + Send + 'static,
     ) -> Result<Installer> {
         let (commands, command_rx) = mpsc::channel();
+        let (pairs, pairs_rx) = mpsc::channel();
         let shared = Arc::new(Shared::default());
         let theirs = shared.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
         let worker = Worker::start("installer", move |events| {
-            let mut ctx = Context { events, commands: command_rx, shared: theirs, detach: Some(detach), options, origin, pace: Pace::Off, link: Vec::new() };
+            let mut ctx = Context {
+                events,
+                commands: command_rx,
+                shared: theirs,
+                detach: Some(detach),
+                options,
+                origin,
+                pace: Pace::Off,
+                link: Vec::new(),
+                stop: stopping,
+                pairs: Some(pairs_rx),
+            };
             let outcome = work(&mut ctx);
             let _ = kmsg(&format!("install: {outcome:?}"));
             ctx.send(Event::Finished(outcome));
         })?;
-        Ok(Installer { commands, shared, worker })
+        Ok(Installer { commands, shared, stop, pairs, worker })
     }
 
     /// Readable while events wait.
@@ -159,6 +191,7 @@ impl Installer {
     /// update to be agreed to.
     pub fn cancel(&self) -> Result<()> {
         let _ = self.commands.send(Command::Cancel);
+        self.stop.store(true, Ordering::SeqCst);
         if self.shared.cancel() {
             // A read the computer never answers ends when the function goes
             // away.
@@ -191,6 +224,11 @@ struct Context {
     pace: Pace,
     /// How the package comes over the cable, for the timeline.
     link: Vec<String>,
+    /// Set as the screen cancels: stops waiting for a computer on the WLAN.
+    stop: Arc<AtomicBool>,
+    /// How the screen answers a computer asking to be let in, taken by the
+    /// gate of a connection over the WLAN.
+    pairs: Option<Receiver<bool>>,
 }
 
 /// The CPUs and the timeline of an install: ready once a package is
@@ -260,6 +298,73 @@ fn run(ctx: &mut Context) -> Outcome {
     outcome
 }
 
+/// How long the phone listens on the WLAN for a computer to connect, once
+/// the screen asked it to: it stops by itself then.
+pub const NETWORK_WAIT: Duration = Duration::from_secs(10 * 60);
+
+/// The keys of the computers the screen let in over the WLAN since the
+/// recovery started: kept only in memory, so that each start asks again.
+static ALLOWED: Mutex<Vec<crate::auth::Key>> = Mutex::new(Vec::new());
+
+/// Serve `adb sideload` to a computer on the WLAN, as [`run`] serves one
+/// on the cable, letting in only a computer whose key the screen allowed.
+fn run_network(ctx: &mut Context, address: std::net::SocketAddr) -> Outcome {
+    let net = match crate::net::Network::listen(address, NETWORK_WAIT, ctx.stop.clone()) {
+        Ok(net) => net,
+        Err(e) => return failed(anyhow!(e).context(format!("listen at {address}"))),
+    };
+    let shown = address.to_string();
+    let listening = Event::Listening { address: shown.clone(), seconds: NETWORK_WAIT.as_secs() };
+    ctx.send(listening);
+    let _ = kmsg(&format!("install: listening for adb sideload at {shown}"));
+    let allowed = ALLOWED.lock().map(|keys| keys.clone()).unwrap_or_default();
+    let events = ctx.events.clone();
+    let answers = ctx.pairs.take().expect("a connection is served once");
+    let stop = ctx.stop.clone();
+    let started = Instant::now();
+    let gate = adb::Gate::new(allowed, move |key| {
+        let _ = kmsg(&format!("install: a computer asks to be let in with key {}", key.fingerprint()));
+        events.tell(Event::Pair { fingerprint: key.fingerprint(), name: key.name.clone() });
+        let allow = loop {
+            match answers.recv_timeout(Duration::from_millis(200)) {
+                Ok(allow) => break allow,
+                Err(RecvTimeoutError::Timeout) if !stop.load(Ordering::SeqCst) => {}
+                Err(_) => break false,
+            }
+        };
+        let left = NETWORK_WAIT.saturating_sub(started.elapsed()).as_secs();
+        events.tell(Event::Listening { address: shown.clone(), seconds: left });
+        let _ = kmsg(&format!("install: key {} {}", key.fingerprint(), if allow { "allowed" } else { "refused" }));
+        allow
+    });
+    let mut conn = Connection::new(net, banner(adb::SIDELOAD)).guarded(gate);
+    let accepted = conn.accept();
+    if let (Some(gate), Ok(mut keys)) = (conn.gate(), ALLOWED.lock()) {
+        *keys = gate.allowed.clone();
+    }
+    let (outcome, conn) = match accepted {
+        Ok(_) if ctx.stop.load(Ordering::SeqCst) => {
+            finish(&mut conn, adb::DONE);
+            (Outcome::Cancelled, conn)
+        }
+        Ok(offer) => {
+            let _ = kmsg(&format!("install: the computer at {} sends a package over the WLAN", conn.link().peer.map_or_else(String::new, |p| p.to_string())));
+            receive(ctx, conn, offer, false)
+        }
+        Err(adb::Error::Interrupted) => (Outcome::Cancelled, conn),
+        Err(adb::Error::Io(e)) if e.kind() == ErrorKind::TimedOut => {
+            (failed(anyhow!("no computer sent a package in {} minutes", NETWORK_WAIT.as_secs() / 60)), conn)
+        }
+        Err(adb::Error::OldHost) => (Outcome::Refused(Refusal::OldHost), conn),
+        Err(e) => (failed(anyhow!(e).context("wait for adb sideload on the WLAN")), conn),
+    };
+    drop(conn);
+    if ctx.stop.load(Ordering::SeqCst) && matches!(outcome, Outcome::Failed(_)) {
+        return Outcome::Cancelled;
+    }
+    outcome
+}
+
 /// What installing came to while the package was still served.
 enum Done {
     Decided(Outcome),
@@ -274,7 +379,7 @@ enum Done {
 /// Install the package the computer offers. `rescue` tells the computer
 /// how the install went, as rescue does, where sideload only says the
 /// package was read.
-fn receive(ctx: &mut Context, mut conn: Connection<Endpoints>, offer: Offer, rescue: bool) -> (Outcome, Connection<Endpoints>) {
+fn receive<L: Link + Send + 'static>(ctx: &mut Context, mut conn: Connection<L>, offer: Offer, rescue: bool) -> (Outcome, Connection<L>) {
     let _ = kmsg(&format!("install: {} bytes offered in blocks of {}", offer.size, offer.block_size));
     let acks = format!("adb acknowledgements {}", if conn.delayed() { "delayed" } else { "one at a time" });
     let _ = kmsg(&format!("install: {acks}"));
@@ -368,7 +473,7 @@ fn serve_local<S: fuse::Source + Send + 'static>(ctx: &mut Context, source: S, o
 
 /// Tell the computer the package has been read, so `adb sideload` ends; in
 /// rescue, how installing it went.
-fn finish(conn: &mut Connection<Endpoints>, message: &[u8; 8]) {
+fn finish<L: Link>(conn: &mut Connection<L>, message: &[u8; 8]) {
     if let Err(e) = conn.finish_with(message) {
         let _ = kmsg(&format!("install: the computer did not take the end of the transfer: {e}"));
     }

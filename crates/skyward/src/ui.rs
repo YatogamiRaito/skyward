@@ -2684,6 +2684,17 @@ impl Pages<'_> {
                     self.sideloading = true;
                 }
             }
+            Effect::SideloadNetwork(address) => {
+                if self.may_install(now)? {
+                    let at = std::net::SocketAddr::from((address, skyward_install::net::PORT));
+                    self.installer = Some(Installer::listen(at, detach(self.programs.to_vec()), install_options(&self.app))?);
+                }
+            }
+            Effect::Pair(allow) => {
+                if let Some(installer) = &self.installer {
+                    installer.pair(allow);
+                }
+            }
             Effect::InstallFile(place, path) => {
                 if self.may_install(now)? {
                     self.installer = Some(Installer::open(in_place(place, &path), detach(self.programs.to_vec()), install_options(&self.app))?);

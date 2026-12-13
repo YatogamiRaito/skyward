@@ -294,6 +294,8 @@ impl App {
                 Install::Starting
                 | Install::Locked(_)
                 | Install::Waiting
+                | Install::Listening { .. }
+                | Install::Pairing { .. }
                 | Install::Choosing(_)
                 | Install::SystemChoosing(_)
                 | Install::Confirming { .. }

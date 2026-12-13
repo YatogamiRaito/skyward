@@ -351,6 +351,17 @@ impl State {
         matches!(&self.wlan, Some(Wlan { joined: Some(j), .. }) if matches!(j.stage, Joining::Connected(_)))
     }
 
+    /// The phone's address on the WLAN, once it has one.
+    pub fn wlan_address(&self) -> Option<std::net::Ipv4Addr> {
+        match &self.wlan {
+            Some(Wlan { joined: Some(j), .. }) => match &j.stage {
+                Joining::Connected(link) => Some(link.address),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The newest system the update server told of.
     pub fn newest(&self) -> Option<&Release> {
         match &self.check {

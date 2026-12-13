@@ -5,11 +5,13 @@
 
 pub mod adb;
 pub mod asked;
+pub mod auth;
 pub mod blockmap;
 pub mod commands;
 pub mod fuse;
 pub mod image;
 pub mod keep;
+pub mod net;
 pub mod ota;
 pub mod package;
 pub mod pump;
@@ -81,6 +83,13 @@ pub struct Options {
 pub enum Event {
     /// USB is ready for `adb sideload`.
     Waiting,
+    /// The phone listens on the WLAN for `adb sideload`, at this address
+    /// and port, for at most this many seconds more.
+    Listening { address: String, seconds: u64 },
+    /// A computer on the WLAN asks to be let in with a key not allowed yet:
+    /// what tells the key apart, and who made it, as the computer says.
+    /// [`Installer::pair`](crate::Installer::pair) answers.
+    Pair { fingerprint: String, name: String },
     /// A package of this many bytes is being looked at: one the computer
     /// started sending, or a file on the phone.
     Checking { size: u64 },

@@ -256,6 +256,10 @@ pub enum Action {
     Pattern,
     /// Start receiving a package over USB.
     Sideload,
+    /// Start receiving a package over the WLAN.
+    SideloadNetwork,
+    /// Let the computer asking to connect over the WLAN in, or not.
+    Pair(bool),
     /// Send the image to one of the partitions it fits.
     FlashPartition(usize),
     /// Send the image to these slots.
@@ -438,6 +442,12 @@ pub enum Effect {
     FileTransfer(bool),
     /// Start receiving a package over USB.
     Sideload,
+    /// Start listening at this address on the WLAN for a package, telling
+    /// how it goes as [`Effect::Sideload`] does.
+    SideloadNetwork(std::net::Ipv4Addr),
+    /// Tell the installer whether the computer asking to connect over the
+    /// WLAN is let in.
+    Pair(bool),
     /// Start installing the file at this path from the top of a place,
     /// telling how it goes as [`Effect::Sideload`] does.
     InstallFile(Place, String),

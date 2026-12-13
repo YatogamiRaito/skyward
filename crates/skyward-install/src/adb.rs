@@ -45,6 +45,44 @@ pub const MAX_BLOCKS: u64 = 1 << 18;
 /// The stream this side opens; the only one there is.
 const LOCAL_ID: u32 = 1;
 
+/// Who may connect where the cable is not there to say it, as over a
+/// network: the computer signs a token with its key, and is answered only
+/// once the key is one allowed, or the screen allows it.
+pub struct Gate {
+    /// The keys allowed so far.
+    pub allowed: Vec<crate::auth::Key>,
+    /// Whether a key the computer offers, not allowed yet, is allowed: what
+    /// the screen says, which may take its time.
+    decide: Box<dyn FnMut(&crate::auth::Key) -> bool + Send>,
+    /// Where tokens come from: the kernel's random numbers, but in tests.
+    tokens: Box<dyn FnMut() -> io::Result<[u8; crate::auth::TOKEN_LEN]> + Send>,
+    /// The token last sent, which a signature is of.
+    token: Option<[u8; crate::auth::TOKEN_LEN]>,
+    /// Whether the computer on the connection proved who it is.
+    passed: bool,
+    /// The computer's CNXN, kept to be answered once it has.
+    waiting: Option<Packet>,
+}
+
+impl Gate {
+    pub fn new(allowed: Vec<crate::auth::Key>, decide: impl FnMut(&crate::auth::Key) -> bool + Send + 'static) -> Gate {
+        Gate::with_tokens(allowed, decide, crate::auth::token)
+    }
+
+    fn with_tokens(
+        allowed: Vec<crate::auth::Key>,
+        decide: impl FnMut(&crate::auth::Key) -> bool + Send + 'static,
+        tokens: impl FnMut() -> io::Result<[u8; crate::auth::TOKEN_LEN]> + Send + 'static,
+    ) -> Gate {
+        Gate { allowed, decide: Box::new(decide), tokens: Box::new(tokens), token: None, passed: false, waiting: None }
+    }
+
+    /// Whether a computer has proved who it is on this connection.
+    pub fn passed(&self) -> bool {
+        self.passed
+    }
+}
+
 #[derive(Debug)]
 pub enum Error {
     /// The USB endpoint failed: the cable came out or the function went
@@ -334,6 +372,13 @@ fn offered(args: &str) -> Option<Offer> {
 pub trait Link {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
     fn write(&mut self, data: &[u8]) -> io::Result<()>;
+    /// The computer on the link proved who it is: a link that limits how
+    /// long one that has not may stay, as one over a network does, lets it
+    /// stay.
+    fn trusted(&mut self) {}
+    /// The computer on the link was refused: a link it can come back on
+    /// lets it go.
+    fn refused(&mut self) {}
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -464,6 +509,8 @@ pub struct Connection<L> {
     /// Whether the blocks asked for ahead together go in one packet.
     batch: bool,
     wire: Wire,
+    /// Who may connect, where the link does not say it by itself.
+    gate: Option<Gate>,
 }
 
 impl<L: Link> Connection<L> {
@@ -488,7 +535,19 @@ impl<L: Link> Connection<L> {
             ahead: AHEAD,
             batch: false,
             wire: Wire::default(),
+            gate: None,
         }
+    }
+
+    /// Answer only a computer that proves who it is, as [`Gate`] says.
+    pub fn guarded(mut self, gate: Gate) -> Connection<L> {
+        self.gate = Some(gate);
+        self
+    }
+
+    /// The gate, with the keys it allowed meanwhile.
+    pub fn gate(&self) -> Option<&Gate> {
+        self.gate.as_ref()
     }
 
     /// Ask for `ahead` blocks ahead, in one packet where `batch`, for a
@@ -527,6 +586,11 @@ impl<L: Link> Connection<L> {
     /// The endpoints back, once the connection is done with.
     pub fn into_link(self) -> L {
         self.link
+    }
+
+    /// What the protocol runs over.
+    pub fn link(&self) -> &L {
+        &self.link
     }
 
     /// Fill the inbox to `n` bytes. USB transfers end where the computer
@@ -584,8 +648,75 @@ impl<L: Link> Connection<L> {
         self.stream = None;
         self.offer = None;
         self.forget_asked();
+        if let Some(gate) = self.gate.as_mut() {
+            // A computer that starts over proves who it is again.
+            gate.passed = false;
+            gate.waiting = Some(Packet::new(cnxn.command, cnxn.arg0, cnxn.arg1, cnxn.payload.clone()));
+            return self.ask_token();
+        }
+        self.answer_cnxn()
+    }
+
+    fn answer_cnxn(&mut self) -> Result<(), Error> {
         let banner = self.banner.clone();
         self.send(&Packet::new(CNXN, VERSION, MAX_PAYLOAD, banner))
+    }
+
+    /// Send the computer a fresh token to sign.
+    fn ask_token(&mut self) -> Result<(), Error> {
+        let gate = self.gate.as_mut().expect("asked only behind a gate");
+        let token = (gate.tokens)().map_err(Error::Io)?;
+        gate.token = Some(token);
+        self.send(&Packet::new(AUTH, crate::auth::TOKEN, 0, token.to_vec()))
+    }
+
+    /// What the computer says to prove who it is: a signature of the token,
+    /// taken where an allowed key made it, or a key of its own, taken where
+    /// the screen allows it. Anything else, and a key the screen does not
+    /// allow, is left unanswered, as adbd leaves it.
+    fn authenticate(&mut self, auth: &Packet) -> Result<(), Error> {
+        let Some(gate) = self.gate.as_mut() else { return Ok(()) };
+        if gate.passed || gate.waiting.is_none() {
+            return Ok(());
+        }
+        let passed = match auth.arg0 {
+            crate::auth::SIGNATURE => {
+                let Some(token) = gate.token else { return Ok(()) };
+                if !gate.allowed.iter().any(|key| key.signed(&token, &auth.payload)) {
+                    // The computer tries each of its keys, then sends one.
+                    return self.ask_token();
+                }
+                true
+            }
+            crate::auth::PUBLIC_KEY => match crate::auth::Key::parse(&auth.payload) {
+                Ok(key) if gate.allowed.contains(&key) => false,
+                Ok(key) => {
+                    let allowed = (gate.decide)(&key);
+                    if !allowed {
+                        self.link.refused();
+                        return Ok(());
+                    }
+                    gate.allowed.push(key);
+                    true
+                }
+                Err(_) => false,
+            },
+            _ => false,
+        };
+        if !passed {
+            return Ok(());
+        }
+        gate.passed = true;
+        gate.token = None;
+        gate.waiting = None;
+        self.link.trusted();
+        self.answer_cnxn()
+    }
+
+    /// Whether the computer may open streams: it proved who it is, or no
+    /// one has to.
+    fn let_in(&self) -> bool {
+        self.gate.as_ref().is_none_or(|gate| gate.passed)
     }
 
     /// Answer the computer until it opens sideload-host, and return what it
@@ -625,6 +756,10 @@ impl<L: Link> Connection<L> {
             };
             match p.command {
                 CNXN => self.connect(&p)?,
+                AUTH => self.authenticate(&p)?,
+                // Nothing is opened for a computer that has not proved who
+                // it is.
+                OPEN if !self.let_in() => self.send(&Packet::new(CLSE, 0, p.arg0, []))?,
                 // A stream opened as the connection did not say, refused
                 // as adbd does.
                 OPEN if self.delayed != (p.arg1 != 0) => self.send(&Packet::new(CLSE, 0, p.arg0, []))?,
@@ -1477,6 +1612,101 @@ mod tests {
         fn write(&mut self, data: &[u8]) -> io::Result<()> {
             self.from_phone.extend_from_slice(data);
             Ok(())
+        }
+    }
+
+    mod gate {
+        use super::*;
+        use crate::auth::{Key, PUBLIC_KEY, SIGNATURE, TOKEN};
+        use base64::Engine;
+        use std::sync::{Arc, Mutex};
+
+        const PUBLIC: &str = include_str!("../tests/auth/key.pub");
+        const SIGNED: &str = include_str!("../tests/auth/signature.b64");
+        const SIGNED_BY_ANOTHER: &str = include_str!("../tests/auth/other-signature.b64");
+        const TOKEN_BYTES: &[u8; 20] = b"skyward-auth-test-to";
+
+        fn b64(text: &str) -> Vec<u8> {
+            base64::engine::general_purpose::STANDARD.decode(text.trim()).unwrap()
+        }
+
+        fn key() -> Key {
+            Key::parse(PUBLIC.trim().as_bytes()).unwrap()
+        }
+
+        fn cnxn() -> Packet {
+            Packet::new(CNXN, VERSION, MAX_PAYLOAD, b"host::features=shell_v2".to_vec())
+        }
+
+        /// A connection behind a gate allowing `allowed`, whose screen
+        /// answers `screen` and keeps the keys it was asked about.
+        fn guarded(allowed: Vec<Key>, screen: bool) -> (Connection<Wire>, Arc<Mutex<Vec<Key>>>) {
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let seen = asked.clone();
+            let gate = Gate::with_tokens(
+                allowed,
+                move |key| {
+                    seen.lock().unwrap().push(key.clone());
+                    screen
+                },
+                || Ok(*TOKEN_BYTES),
+            );
+            (Connection::new(Wire::default(), b"sideload::".to_vec()).guarded(gate), asked)
+        }
+
+        fn commands(said: &[Packet]) -> Vec<(u32, u32)> {
+            said.iter().map(|p| (p.command, p.arg0)).collect()
+        }
+
+        #[test]
+        fn a_computer_whose_key_is_allowed_signs_the_token_and_is_answered_and_none_is_before() {
+            let (mut conn, asked) = guarded(vec![key()], false);
+            conn.link.say(cnxn());
+            conn.link.say(Packet::new(OPEN, 7, 0, b"sideload-host:1:65536\0".to_vec()));
+            assert!(conn.accept_service().is_err(), "nothing more comes");
+            let said = conn.link.heard();
+            assert_eq!(commands(&said), [(AUTH, TOKEN), (CLSE, 0)], "a token, and the stream refused before it is signed");
+            assert_eq!(said[0].payload, TOKEN_BYTES);
+            conn.link.say(Packet::new(AUTH, SIGNATURE, 0, b64(SIGNED)));
+            conn.link.say(Packet::new(OPEN, 7, 0, b"sideload-host:1:65536\0".to_vec()));
+            assert!(matches!(conn.accept_service(), Ok((Service::SideloadHost(_), _))));
+            assert_eq!(commands(&conn.link.heard()), [(CNXN, VERSION)]);
+            assert!(conn.gate().unwrap().passed());
+            assert!(asked.lock().unwrap().is_empty(), "the screen is not asked about an allowed key");
+        }
+
+        #[test]
+        fn a_key_not_allowed_is_asked_for_a_new_token_and_then_taken_only_as_the_screen_allows() {
+            let (mut conn, asked) = guarded(Vec::new(), true);
+            conn.link.say(cnxn());
+            conn.link.say(Packet::new(AUTH, SIGNATURE, 0, b64(SIGNED_BY_ANOTHER)));
+            let mut sent = PUBLIC.trim().as_bytes().to_vec();
+            sent.push(0);
+            conn.link.say(Packet::new(AUTH, PUBLIC_KEY, 0, sent.clone()));
+            assert!(conn.accept_service().is_err());
+            assert_eq!(commands(&conn.link.heard()), [(AUTH, TOKEN), (AUTH, TOKEN), (CNXN, VERSION)]);
+            assert_eq!(*asked.lock().unwrap(), [key()]);
+            assert_eq!(conn.gate().unwrap().allowed, [key()], "kept for the next time it connects");
+
+            let (mut conn, asked) = guarded(Vec::new(), false);
+            conn.link.say(cnxn());
+            conn.link.say(Packet::new(AUTH, PUBLIC_KEY, 0, sent));
+            conn.link.say(Packet::new(OPEN, 7, 0, b"sideload-host:1:65536\0".to_vec()));
+            assert!(conn.accept_service().is_err());
+            assert_eq!(commands(&conn.link.heard()), [(AUTH, TOKEN), (CLSE, 0)], "a key the screen refuses is not answered");
+            assert_eq!(asked.lock().unwrap().len(), 1);
+            assert!(!conn.gate().unwrap().passed());
+        }
+
+        #[test]
+        fn a_computer_that_starts_over_proves_who_it_is_again() {
+            let (mut conn, _) = guarded(vec![key()], false);
+            conn.link.say(cnxn());
+            conn.link.say(Packet::new(AUTH, SIGNATURE, 0, b64(SIGNED)));
+            conn.link.say(cnxn());
+            conn.link.say(Packet::new(OPEN, 7, 0, b"sideload-host:1:65536\0".to_vec()));
+            assert!(conn.accept_service().is_err());
+            assert_eq!(commands(&conn.link.heard()), [(AUTH, TOKEN), (CNXN, VERSION), (AUTH, TOKEN), (CLSE, 0)]);
         }
     }
 

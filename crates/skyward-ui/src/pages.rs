@@ -853,9 +853,20 @@ pub fn install(cx: &Ctx) -> Frame {
     rows.push(Row::new(install_title(l, Source::File(Place::UsbDrive))).icon(PURPLE, Icon::UsbDrive).subtitle(l.pick(usb)));
     let sideload = l.pick(texts::install::SIDELOAD);
     rows.push(Row::new(install_title(l, Source::Computer)).icon(GREEN, Icon::Usb).subtitle(sideload));
+    // Over the WLAN, where the phone has one: once a network is joined.
+    let wlan = cx.state.wlan.is_some();
+    if wlan {
+        let how = l.pick(match cx.state.online() {
+            true => texts::install::WLAN_SIDELOAD,
+            false => texts::update::WLAN_FIRST,
+        });
+        rows.push(Row::new(install_title(l, Source::Network)).icon(BLUE, Icon::Wlan).subtitle(how));
+    }
     let methods = widgets::list(&mut c, t, f, y, &rows);
     let from_usb = Action::Open(Screen::Choose(Place::UsbDrive));
-    let mut out = hits(&methods.rows[methods.rows.len() - 3..], &[from_storage, from_usb, Action::Sideload]);
+    let ways = [from_storage, from_usb, Action::Sideload, Action::SideloadNetwork];
+    let ways = &ways[..if wlan { 4 } else { 3 }];
+    let mut out = hits(&methods.rows[methods.rows.len() - ways.len()..], ways);
     // A phone that can hold a second system installs one from here too.
     let what = l.pick(match cx.state.dual_boot {
         true => texts::install::WHAT_WITH_SECOND_SYSTEM,
@@ -888,6 +899,7 @@ fn install_title(l: Lang, source: Source) -> &'static str {
         Source::Asked { security: false } => title::SYSTEM_UPDATE,
         Source::Asked { security: true } => title::SECURITY_UPDATE,
         Source::Rescue => title::RESCUE,
+        Source::Network => title::FROM_WLAN,
     })
 }
 
@@ -1049,6 +1061,33 @@ pub fn installing(cx: &Ctx) -> Frame {
             let y = widgets::footnote(&mut c, t, f, open.bottom, l.pick(texts::installing::INSTALLS_ONCE_DECRYPTED));
             asked_package(&mut c, cx, y)
         }
+        Install::Listening { address, .. } => {
+            let at = texts::installing::listening_at(l, address);
+            let row = standing(l.pick(texts::installing::WAITING_WLAN), BLUE, Icon::Wlan, &at);
+            let y = widgets::list(&mut c, t, f, top, &[row]).bottom;
+            let y = widgets::section(&mut c, t, f, y, l.pick(texts::installing::RUN_ON_COMPUTER));
+            let connect = format!("adb connect {address}");
+            let send = format!("adb -s {address} sideload <file>");
+            let y = widgets::info_card(&mut c, t, f, y, &[
+                (connect.as_str(), l.pick(texts::installing::WLAN_CONNECT_NOTE).into()),
+                (send.as_str(), l.pick(texts::installing::SIDELOAD_FILE_NOTE).into()),
+            ]);
+            widgets::footnote(&mut c, t, f, y, l.pick(texts::installing::WLAN_NOTE))
+        }
+        Install::Pairing { fingerprint, name, .. } => {
+            let key = texts::installing::pair_key(l, fingerprint);
+            let row = Row::new(l.pick(texts::installing::PAIR)).icon(ORANGE, Icon::Shield).subtitle(&key).trail(Trail::None);
+            let y = widgets::list(&mut c, t, f, top, &[row]).bottom;
+            let y = match name.is_empty() {
+                true => y,
+                false => widgets::footnote(&mut c, t, f, y, name),
+            };
+            let allow = Row::new(l.pick(texts::installing::ALLOW)).icon(GREEN, Icon::Shield);
+            let refuse = Row::new(l.pick(texts::installing::REFUSE)).icon(RED, Icon::Wipe);
+            let answer = widgets::list(&mut c, t, f, y + t.m.card_gap, &[allow, refuse]);
+            out.extend(hits(&answer.rows, &[Action::Pair(true), Action::Pair(false)]));
+            widgets::footnote(&mut c, t, f, answer.bottom, l.pick(texts::installing::PAIR_NOTE))
+        }
         Install::Waiting if s.source == Source::Rescue => {
             let row = standing(l.pick(texts::installing::WAITING), GREEN, Icon::Usb, l.pick(texts::installing::CONNECT));
             let y = widgets::list(&mut c, t, f, top, &[row]).bottom;
@@ -1073,6 +1112,7 @@ pub fn installing(cx: &Ctx) -> Frame {
             let y = widgets::progress_card(&mut c, t, f, top, l.pick(texts::installing::VERIFYING_SIGNATURE), &detail, Some(read));
             let note = l.pick(match s.source {
                 Source::Computer => texts::installing::CANCEL_ENDS_SIDELOAD,
+                Source::Network => texts::installing::CANCEL_ENDS_WLAN_SIDELOAD,
                 Source::Rescue => texts::installing::CANCEL_LEAVES_RESCUE,
                 Source::File(Place::Storage) | Source::Opened { drive: false } | Source::Asked { .. } => texts::installing::CANCEL,
                 Source::File(Place::UsbDrive) | Source::Opened { drive: true } => texts::installing::CANCEL_KEEP_USB_DRIVE,
@@ -1084,6 +1124,7 @@ pub fn installing(cx: &Ctx) -> Frame {
             let y = widgets::list(&mut c, t, f, top, &[standing(l.pick(texts::installing::READING_FILE), GREEN, Icon::Install, &detail)]).bottom;
             match s.source {
                 Source::Computer | Source::Rescue => widgets::footnote(&mut c, t, f, y, l.pick(texts::installing::KEEP_CABLE)),
+                Source::Network => widgets::footnote(&mut c, t, f, y, l.pick(texts::installing::KEEP_WLAN)),
                 Source::File(Place::Storage) | Source::Opened { drive: false } | Source::Asked { .. } => y,
                 Source::File(Place::UsbDrive) | Source::Opened { drive: true } => widgets::footnote(&mut c, t, f, y, l.pick(texts::installing::KEEP_USB_DRIVE)),
             }
@@ -1126,7 +1167,7 @@ pub fn installing(cx: &Ctx) -> Frame {
             let track = widgets::confirm(&mut c, t, f, bottom + t.m.dp(28.0), label, danger, s.confirm);
             out.push(Hit { rect: track, action: Action::Confirm(Confirm::Flash) });
             let note = l.pick(match s.source {
-                Source::Computer => texts::flash::OVERWRITES_ENDS_SIDELOAD,
+                Source::Computer | Source::Network => texts::flash::OVERWRITES_ENDS_SIDELOAD,
                 Source::Rescue => texts::flash::OVERWRITES_LEAVES_RESCUE,
                 Source::File(_) | Source::Opened { .. } | Source::Asked { .. } => texts::flash::OVERWRITES,
             });
@@ -1193,6 +1234,7 @@ pub fn installing(cx: &Ctx) -> Frame {
             let y = widgets::progress_card(&mut c, t, f, top, &texts::flash::flashing(l, partition), &detail, done);
             let keep = l.pick(match s.source {
                 Source::Computer | Source::Rescue => texts::flash::KEEP_CABLE,
+                Source::Network => texts::flash::KEEP_WLAN,
                 Source::File(Place::Storage) | Source::Opened { drive: false } | Source::Asked { .. } => texts::flash::KEEP_POWER,
                 Source::File(Place::UsbDrive) | Source::Opened { drive: true } => texts::flash::KEEP_USB_DRIVE,
             });
@@ -1281,6 +1323,7 @@ fn asked_package(c: &mut Canvas, cx: &Ctx, y: f32) -> f32 {
 fn until_installed(l: Lang, source: Source) -> &'static str {
     l.pick(match source {
         Source::Computer | Source::Rescue => texts::installing::UNTIL_KEEP_CABLE,
+        Source::Network => texts::installing::UNTIL_KEEP_WLAN,
         Source::File(Place::Storage) | Source::Opened { drive: false } | Source::Asked { .. } => texts::installing::UNTIL_KEEP_POWER,
         Source::File(Place::UsbDrive) | Source::Opened { drive: true } => texts::installing::UNTIL_KEEP_USB_DRIVE,
     })
@@ -1303,6 +1346,7 @@ fn finished(
     let choose_another = installed::CHOOSE_ANOTHER;
     let (again, another) = match source {
         Source::Computer => (Row::new(l.pick(installed::SEND_AGAIN)).icon(GREEN, Icon::Usb), Action::Sideload),
+        Source::Network => (Row::new(l.pick(installed::SEND_AGAIN)).icon(GREEN, Icon::Wlan), Action::SideloadNetwork),
         Source::File(_) | Source::Opened { .. } => (Row::new(l.pick(choose_another)).icon(GREEN, Icon::Folder), Action::Back),
         Source::Asked { .. } => (Row::new(l.pick(choose_another)).icon(GREEN, Icon::Folder), Action::Open(Screen::Install)),
         Source::Rescue => (Row::new(l.pick(installed::LEAVE_RESCUE)).icon(GREEN, Icon::Usb), Action::Back),
@@ -1381,7 +1425,7 @@ fn finished(
             let next = widgets::list(c, t, f, y + gap, &[again, restart]);
             out.extend(hits(&next.rows, &[another, Action::RebootTo(Target::System)]));
             // The package is sent again, or installed or flashed again.
-            let sent = matches!(source, Source::Computer | Source::Rescue);
+            let sent = matches!(source, Source::Computer | Source::Rescue | Source::Network);
             let warning = match (damage, sent) {
                 (Some(Damage::System), true) => l.pick(installed::damage::SYSTEM_SEND).into(),
                 (Some(Damage::System), false) => l.pick(installed::damage::SYSTEM_INSTALL).into(),

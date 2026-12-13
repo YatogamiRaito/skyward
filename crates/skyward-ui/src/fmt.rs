@@ -823,7 +823,7 @@ pub fn mount_failure(l: Lang, m: &MountFailure) -> String {
 /// before or of a package the system named.
 fn sent(source: Source) -> bool {
     match source {
-        Source::Computer | Source::Rescue => true,
+        Source::Computer | Source::Rescue | Source::Network => true,
         Source::File(_) | Source::Opened { .. } | Source::Asked { .. } => false,
     }
 }
@@ -893,6 +893,7 @@ pub fn failure(l: Lang, f: &Failure, source: Source) -> (String, Option<String>)
                 (Trouble::Older, _) => failed::OLDER,
                 (Trouble::NoSpace, _) => failed::NO_SPACE,
                 (Trouble::Transfer, Source::Computer | Source::Rescue) => failed::TRANSFER_CABLE,
+                (Trouble::Transfer, Source::Network) => failed::TRANSFER_WLAN,
                 (Trouble::Transfer, Source::File(Place::Storage) | Source::Opened { drive: false } | Source::Asked { .. }) => failed::TRANSFER,
                 (Trouble::Transfer, Source::File(Place::UsbDrive) | Source::Opened { drive: true }) => failed::TRANSFER_DRIVE,
                 (Trouble::Write, _) => failed::WRITE,

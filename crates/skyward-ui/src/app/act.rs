@@ -122,6 +122,20 @@ impl App {
                     return effects;
                 }
             }
+            Action::SideloadNetwork => {
+                if let Some(effects) = self.sideload_network_asked(now) {
+                    return effects;
+                }
+            }
+            Action::Pair(allow) => {
+                if let Install::Pairing { address, .. } = &self.state.install {
+                    // The installer says it listens again once it has the
+                    // answer; until then the page waits as it did.
+                    self.state.install = Install::Listening { address: address.clone(), seconds: 0 };
+                    self.refresh();
+                    return vec![Effect::Pair(allow)];
+                }
+            }
             Action::FlashPartition(k) => {
                 if let Install::Choosing(choice) = &mut self.state.install {
                     choice.partition = k;
