@@ -32,10 +32,17 @@ const IRQ: &str = "/proc/irq";
 /// The GPU's are left alone.
 const BUSES: [&str; 9] = ["bw", "cpubw", "llcc", "ddr", "l3", "lat", "memlat", "bimc", "ufshc"];
 
+/// The words of devfreq devices that are other processors' buses, which
+/// an install does not use: the NPU's, the compute DSP's, the GPU's. The
+/// S20 FE lists `npu-npu-ddr-latfloor` and `cdsp-cdsp-l3-lat` among the
+/// CPUs' own.
+const OTHERS: [&str; 6] = ["npu", "npudsp", "cdsp", "kgsl", "gpubw", "gpu"];
+
 /// Whether devfreq device `name` is a bus to memory or the storage.
 fn is_bus(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    name.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| BUSES.contains(&word))
+    let words: Vec<&str> = name.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    !words.iter().any(|w| OTHERS.contains(w)) && words.iter().any(|w| BUSES.contains(w))
 }
 
 /// Whether interrupt `name` is the USB controller's, where what the
@@ -414,7 +421,20 @@ mod tests {
         for bus in ["soc:qcom,cpu-cpu-llcc-bw", "soc:qcom,cpu-llcc-ddr-bw", "soc:qcom,cpu4-cpu-l3-lat", "1d84000.ufshc", "soc:qcom,memlat-cpu0", "soc:qcom,cpubw"] {
             assert!(is_bus(bus), "{bus}");
         }
-        for other in ["3d00000.qcom,kgsl-3d0", "soc:qcom,gpubw", "soc:qcom,kgsl-busmon", "platform"] {
+        // As the S20 FE's recovery lists them.
+        for bus in ["18590000.qcom,devfreq-l3:qcom,cpu4-cpu-l3-lat", "soc:qcom,cpu4-cpu-ddr-latfloor", "soc:qcom,cpu0-llcc-ddr-lat"] {
+            assert!(is_bus(bus), "{bus}");
+        }
+        for other in [
+            "3d00000.qcom,kgsl-3d0",
+            "soc:qcom,gpubw",
+            "soc:qcom,kgsl-busmon",
+            "platform",
+            "soc:qcom,npu-npu-ddr-latfloor",
+            "soc:qcom,npudsp-npu-ddr-bw",
+            "18590000.qcom,devfreq-l3:qcom,cdsp-cdsp-l3-lat",
+            "soc:qcom,snoc_cnoc_keepalive",
+        ] {
             assert!(!is_bus(other), "{other}");
         }
         assert!(is_usb("a600000.dwc3") && is_usb("dwc3"));
