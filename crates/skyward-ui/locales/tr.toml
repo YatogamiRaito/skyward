@@ -741,6 +741,7 @@ installs_once_decrypted = "Paket, data bölümünün şifresi çözülünce yük
 waiting = "Bilgisayar bekleniyor"
 waiting_wlan = "Wi-Fi'deki bilgisayar bekleniyor"
 listening_at = "Bu telefon {address} adresinde dinliyor"
+burst_note = "Önce çalıştırın. Bilgisayarın adb'si her bloğu beklemeden gönderir: Wi-Fi'de yaklaşık üç kat hızlı. Windows'ta: set ADB_BURST_MODE=1, ardından iki adb komutu."
 wlan_connect_note = "Bilgisayarı bu telefona bağlar. İlk seferde anahtarına bu ekranda izin verin. O zamana kadar adb connect, kimlik doğrulamanın başarısız olduğunu yazar."
 wlan_note = "Yalnız anahtarına burada izin verilen bilgisayar girebilir. Dinleme 10 dakika sonra kendiliğinden durur; geri gitmek hemen durdurur."
 pair = "Bir bilgisayar bağlanmak istiyor"

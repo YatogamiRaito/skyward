@@ -746,6 +746,7 @@ installs_once_decrypted = "Se instala cuando la partición data esté descifrada
 waiting = "Esperando a la computadora"
 waiting_wlan = "Esperando un ordenador en la red Wi-Fi"
 listening_at = "Este teléfono escucha en {address}"
+burst_note = "Ejecútalo primero. El adb del ordenador envía entonces sin esperar cada bloque: unas tres veces más rápido por Wi-Fi. En Windows: set ADB_BURST_MODE=1 y luego los dos comandos adb."
 wlan_connect_note = "Conecta el ordenador con este teléfono. La primera vez, permite su clave en esta pantalla. Hasta entonces, adb connect dice que no pudo autenticarse."
 wlan_note = "Solo entra un ordenador cuya clave se haya permitido aquí. La escucha se detiene sola a los 10 minutos, y volver la detiene ya."
 pair = "Un ordenador pide conectarse"

@@ -1072,6 +1072,7 @@ pub fn installing(cx: &Ctx) -> Frame {
             let connect = format!("adb connect {address}");
             let send = format!("adb -s {address} sideload <file>");
             let y = widgets::info_card(&mut c, t, f, y, &[
+                ("adb kill-server; ADB_BURST_MODE=1 adb start-server", l.pick(texts::installing::BURST_NOTE).into()),
                 (connect.as_str(), l.pick(texts::installing::WLAN_CONNECT_NOTE).into()),
                 (send.as_str(), l.pick(texts::installing::SIDELOAD_FILE_NOTE).into()),
             ]);

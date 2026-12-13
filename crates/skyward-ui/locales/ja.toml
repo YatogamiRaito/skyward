@@ -736,6 +736,7 @@ installs_once_decrypted = "data パーティションの復号後にインスト
 waiting = "パソコンを待機中"
 waiting_wlan = "Wi-Fi 上のパソコンを待っています"
 listening_at = "このスマートフォンは {address} で待ち受けています"
+burst_note = "最初に実行してください。パソコンの adb がブロックごとに待たずに送るので、Wi-Fi で約 3 倍速くなります。Windows では set ADB_BURST_MODE=1 の後に 2 つの adb コマンドを実行します。"
 wlan_connect_note = "パソコンをこのスマートフォンに接続します。初回はこの画面でそのキーを許可してください。 それまでは adb connect が「failed to authenticate」と表示します。"
 wlan_note = "ここでキーを許可したパソコンだけが接続できます。待ち受けは 10 分で自動的に終わり、戻るとすぐに終わります。"
 pair = "パソコンが接続を求めています"

@@ -741,6 +741,7 @@ installs_once_decrypted = "Es wird installiert, sobald die data-Partition entsch
 waiting = "Warten auf den Computer"
 waiting_wlan = "Warten auf einen Computer im WLAN"
 listening_at = "Dieses Telefon wartet unter {address}"
+burst_note = "Zuerst ausführen. Das adb des Computers sendet dann, ohne auf jeden Block zu warten: über WLAN etwa dreimal so schnell. Unter Windows: set ADB_BURST_MODE=1, dann die beiden adb-Befehle."
 wlan_connect_note = "Verbindet den Computer mit diesem Telefon. Beim ersten Mal seinen Schlüssel auf diesem Bildschirm zulassen. Bis dahin meldet adb connect, die Authentifizierung sei fehlgeschlagen."
 wlan_note = "Nur ein Computer, dessen Schlüssel hier zugelassen ist, kommt herein. Das Warten endet nach 10 Minuten von selbst; Zurück beendet es sofort."
 pair = "Ein Computer möchte sich verbinden"

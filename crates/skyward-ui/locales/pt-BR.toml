@@ -746,6 +746,7 @@ installs_once_decrypted = "Ele será instalado quando a partição data for desc
 waiting = "Aguardando o computador"
 waiting_wlan = "Aguardando um computador na rede Wi-Fi"
 listening_at = "Este telefone escuta em {address}"
+burst_note = "Execute primeiro. O adb do computador passa a enviar sem esperar cada bloco: cerca de três vezes mais rápido pelo Wi-Fi. No Windows: set ADB_BURST_MODE=1 e depois os dois comandos adb."
 wlan_connect_note = "Conecta o computador a este telefone. Na primeira vez, permita a chave dele nesta tela. Até lá, o adb connect diz que falhou ao autenticar."
 wlan_note = "Só entra um computador cuja chave for permitida aqui. A escuta para sozinha após 10 minutos, e voltar a interrompe agora."
 pair = "Um computador pede para se conectar"

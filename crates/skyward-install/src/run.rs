@@ -332,6 +332,7 @@ fn run_network(ctx: &mut Context, address: std::net::SocketAddr) -> Outcome {
         allow
     });
     let mut conn = Connection::new(net, banner(adb::SIDELOAD)).guarded(gate);
+    conn.try_asking(adb::NETWORK_AHEAD, false);
     let accepted = conn.accept();
     if let (Some(gate), Ok(mut keys)) = (conn.gate(), ALLOWED.lock()) {
         *keys = gate.allowed.clone();
@@ -400,8 +401,9 @@ fn receive<L: Link + Send + 'static>(ctx: &mut Context, mut conn: Connection<L>,
     let ahead = skyward_sys::off::tried("ahead").and_then(|n| n.parse().ok());
     let batch = skyward_sys::off::tried("batch").is_some();
     if ahead.is_some() || batch {
-        conn.try_asking(ahead.unwrap_or(crate::adb::AHEAD), batch);
-        let _ = kmsg(&format!("install: blocks asked for {} ahead{}", ahead.unwrap_or(crate::adb::AHEAD), if batch { ", together" } else { "" }));
+        let ahead = ahead.unwrap_or(conn.ahead());
+        conn.try_asking(ahead, batch);
+        let _ = kmsg(&format!("install: blocks asked for {ahead} ahead{}", if batch { ", together" } else { "" }));
     }
     // The package comes in on a thread of its own, ahead of the reads,
     // unless that is switched off for a measurement.

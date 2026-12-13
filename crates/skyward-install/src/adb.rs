@@ -426,6 +426,11 @@ enum Incoming {
 /// once for every block: 512 KiB in blocks of 64 KiB.
 pub const AHEAD: usize = 8;
 
+/// As many over a network, whose round trip is longer than the cable's:
+/// measured over the WLAN of the S20 FE (2026-12-13), with the computer
+/// delaying acknowledgements, 32 blocks brought 49 MB/s, as 64 did.
+pub const NETWORK_AHEAD: usize = 32;
+
 /// What came and went on the cable while a package was served, to see how
 /// the computer's adb packs the blocks.
 #[derive(Default, Clone, Copy)]
@@ -550,8 +555,13 @@ impl<L: Link> Connection<L> {
         self.gate.as_ref()
     }
 
-    /// Ask for `ahead` blocks ahead, in one packet where `batch`, for a
-    /// measurement.
+    /// How many blocks are asked for ahead.
+    pub fn ahead(&self) -> usize {
+        self.ahead
+    }
+
+    /// Ask for `ahead` blocks ahead, in one packet where `batch`: for a
+    /// link whose round trip is longer than the cable's, or a measurement.
     pub fn try_asking(&mut self, ahead: usize, batch: bool) {
         self.ahead = ahead.max(1);
         self.batch = batch;
