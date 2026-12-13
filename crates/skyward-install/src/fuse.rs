@@ -487,6 +487,24 @@ fn error(unique: u64, errno: i32) -> Vec<u8> {
 /// The device the kernel made for filesystem `major`:`minor` among those it
 /// lists: named by the numbers, after which some kernels put a word, as the
 /// S20 FE's does (`0:57-fuse`).
+/// The device of the filesystem mounted last at `point`, as `mountinfo`
+/// lists it: `36 35 0:57 / /sideload rw,... - fuse ...`, the third field
+/// the device and the fifth where it is mounted.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn device_of(mountinfo: &str, point: &str) -> Option<(u64, u64)> {
+    mountinfo
+        .lines()
+        .rev()
+        .find_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            (fields.get(4) == Some(&point)).then_some(*fields.get(2)?)
+        })
+        .and_then(|dev| {
+            let (major, minor) = dev.split_once(':')?;
+            Some((major.parse().ok()?, minor.parse().ok()?))
+        })
+}
+
 #[cfg(any(target_os = "android", test))]
 pub(crate) fn bdi_of(names: &[String], major: u64, minor: u64) -> Option<&str> {
     let numbers = format!("{major}:{minor}");
@@ -574,14 +592,18 @@ mod device {
     /// Have the kernel read the filesystem at `point` ahead by `kb` KiB at
     /// least: how far it did, and does now.
     fn read_ahead(point: &Path, kb: u32) -> Result<(u64, u64)> {
-        use std::os::unix::fs::MetadataExt;
-        let dev = fs::metadata(point).with_context(|| format!("look at {}", point.display()))?.dev();
-        let (major, minor) = (libc::major(dev as libc::dev_t), libc::minor(dev as libc::dev_t));
+        // Not by looking at the mount point: anything asked of the new
+        // filesystem waits for its server, which starts only once this is
+        // done, so a stat there never comes back. The kernel's list of
+        // mounts tells its device without asking it.
+        let mounts = fs::read_to_string(MOUNTINFO).with_context(|| format!("read {MOUNTINFO}"))?;
+        let point = point.to_str().context("a mount point named in UTF-8")?;
+        let (major, minor) = super::device_of(&mounts, point).with_context(|| format!("{point} is not in {MOUNTINFO}"))?;
         let names: Vec<String> = fs::read_dir(BDI)
             .with_context(|| format!("list {BDI}"))?
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
             .collect();
-        let name = super::bdi_of(&names, major as u64, minor as u64).with_context(|| format!("no device {major}:{minor} in {BDI}"))?;
+        let name = super::bdi_of(&names, major, minor).with_context(|| format!("no device {major}:{minor} in {BDI}"))?;
         let file = Path::new(BDI).join(name).join("read_ahead_kb");
         let read = || -> Result<u64> { fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?.trim().parse().context("a number of KiB") };
         let was = read()?;
@@ -593,6 +615,9 @@ mod device {
 
     /// Where the kernel lists the devices filesystems read through.
     const BDI: &str = "/sys/class/bdi";
+
+    /// Where the kernel lists this process's mounts, each with its device.
+    const MOUNTINFO: &str = "/proc/self/mountinfo";
 
     impl Mounted {
         /// Serve the package from `source`.
@@ -779,6 +804,20 @@ mod tests {
         assert_eq!(bdi_of(&names, 0, 57), Some("0:57-fuse"));
         assert_eq!(bdi_of(&names, 0, 5), Some("0:5"));
         assert_eq!(bdi_of(&names, 0, 59), None);
+    }
+
+    #[test]
+    fn the_device_of_a_mount_is_read_off_the_kernel_s_list_the_last_mount_there_counting() {
+        let mountinfo = "\
+22 1 253:0 / / ro,relatime shared:1 - erofs /dev/block/dm-0 ro
+40 22 0:44 / /sideload rw,nosuid shared:20 - fuse /dev/fuse rw,user_id=0,group_id=0
+41 22 0:45 / /sideloading rw shared:21 - tmpfs tmpfs rw
+52 22 0:57 / /sideload rw,nosuid,nodev shared:30 - fuse /dev/fuse rw,user_id=0,group_id=0,allow_other
+";
+        assert_eq!(device_of(mountinfo, "/sideload"), Some((0, 57)), "the one mounted over the other");
+        assert_eq!(device_of(mountinfo, "/"), Some((253, 0)));
+        assert_eq!(device_of(mountinfo, "/side"), None);
+        assert_eq!(device_of("garbage\n1 2 x:y / /sideload - fuse", "/sideload"), None);
     }
 
     #[test]
