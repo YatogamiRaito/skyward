@@ -28,7 +28,7 @@ use skyward_install::{Event, ImageKind, Outcome, Place as FlashPlace, Reflash, R
 use skyward_net::download::{Failure, Progress};
 use skyward_net::github::{Build, Newest};
 use skyward_net::release::{Release, Unanswered};
-use skyward_net::supplicant::Security;
+use skyward_net::supplicant::{Key as WlanKey, Security};
 use skyward_net::wlan::{Joined, Network, Power, Stage as Joining, Traffic, Wlan};
 use skyward_systems::{Overview, Who};
 use skyward_vab::{BootSlots, Hold, Slot, SnapshotState, Standing};

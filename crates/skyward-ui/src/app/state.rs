@@ -189,6 +189,13 @@ pub struct State {
     /// network, and whether it shows.
     pub password: String,
     pub show_password: bool,
+    /// The networks remembered, with the keys their passwords made, kept
+    /// with the settings.
+    pub known_wlans: Vec<KnownWlan>,
+    /// The password page's switch: the network is remembered once joined.
+    pub remember_wlan: bool,
+    /// The network being joined that is remembered once it is.
+    pub remembering: Option<KnownWlan>,
     /// The phone maker's update server is known, and the update page asks
     /// it.
     pub update_server: bool,
@@ -297,6 +304,9 @@ impl Default for State {
             adding: None,
             password: String::new(),
             show_password: false,
+            known_wlans: Vec::new(),
+            remember_wlan: false,
+            remembering: None,
             update_server: false,
             check: Check::Idle,
             have: Have::Nothing,

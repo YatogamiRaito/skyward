@@ -3,15 +3,37 @@
 
 use super::*;
 
-/// A password typed, which what is printed of it leaves out: the recovery
-/// prints each effect the pages ask for.
+/// A password typed, or the key a remembered network's password made,
+/// which what is printed of it leaves out: the recovery prints each effect
+/// the pages ask for.
 #[derive(Clone, Default, PartialEq, Eq)]
-pub struct Secret(pub String);
+pub struct Secret(pub WlanKey);
 
 impl std::fmt::Debug for Secret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Secret({} characters)", self.0.chars().count())
+        write!(f, "Secret({:?})", self.0)
     }
+}
+
+/// A network remembered: its name, and the key its WPA2 password made,
+/// which joins it in place of the password and does not give it back.
+/// What is printed of it leaves the key out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct KnownWlan {
+    pub ssid: Vec<u8>,
+    pub psk: [u8; skyward_net::supplicant::PSK_LEN],
+}
+
+impl std::fmt::Debug for KnownWlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "KnownWlan({:?})", String::from_utf8_lossy(&self.ssid))
+    }
+}
+
+/// Whether a network protected so can be remembered: by the key a WPA2
+/// password makes, which a WPA3-only network does not take.
+pub fn rememberable(security: Security) -> bool {
+    matches!(security, Security::Psk | Security::PskSae)
 }
 
 /// A network being added by hand, as its page shows it.
@@ -54,6 +76,25 @@ impl App {
         if self.state.wlan.as_ref() == Some(&w) {
             return;
         }
+        // A network joined with the password typed for it is remembered
+        // once it is joined, as the password page asked; one whose
+        // password is refused is not, and a key kept for it is forgotten,
+        // so that the next try asks for the password.
+        if let Some(j) = &w.joined {
+            match &j.stage {
+                Joining::Connected(_) => {
+                    if let Some(known) = self.state.remembering.take_if(|k| k.ssid == j.ssid) {
+                        self.state.known_wlans.retain(|k| k.ssid != known.ssid);
+                        self.state.known_wlans.push(known);
+                    }
+                }
+                Joining::WrongPassword => {
+                    self.state.remembering.take_if(|k| k.ssid == j.ssid);
+                    self.state.known_wlans.retain(|k| k.ssid != j.ssid);
+                }
+                _ => {}
+            }
+        }
         self.state.wlan = Some(w);
         if matches!(self.screen(), Screen::Home | Screen::Wlan | Screen::WlanNetwork | Screen::Update | Screen::SkywardUpdate) {
             self.refresh();
@@ -85,8 +126,21 @@ impl App {
         self.state.joining = Some(network);
         self.state.password.clear();
         self.state.show_password = false;
+        self.state.remember_wlan = false;
         self.state.layer = Layer::Letters;
         self.open(Screen::WlanPassword);
+    }
+
+    /// The key kept for the network named `ssid`, if it is remembered.
+    pub(super) fn known_key(&self, ssid: &[u8]) -> Option<[u8; skyward_net::supplicant::PSK_LEN]> {
+        self.state.known_wlans.iter().find(|k| k.ssid == ssid).map(|k| k.psk)
+    }
+
+    /// Forget the network named `ssid`: its key goes, and the settings are
+    /// written without it.
+    pub(super) fn forget_wlan(&mut self, ssid: &[u8]) {
+        self.state.known_wlans.retain(|k| k.ssid != ssid);
+        self.state.remembering.take_if(|k| k.ssid == ssid);
     }
 }
 
@@ -95,6 +149,7 @@ mod tests {
     use super::*;
     use crate::app::testing::*;
     use crate::color::over;
+    use crate::settings::Settings;
 
     #[test]
     fn the_wlan_page_joins_a_network_with_its_password_and_leaves_it() {
@@ -140,6 +195,59 @@ mod tests {
         assert_eq!(app.screen(), Screen::Wlan);
         assert_eq!(tap(&mut app, &f, &i, Action::Toggle(Switch::Wlan)), vec![Effect::Wlan(false)]);
         assert_eq!(app.state.wlan, Some(Wlan::default()));
+    }
+
+    #[test]
+    fn a_network_remembered_once_joined_joins_again_with_its_key_and_is_forgotten_as_asked() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Wlan, W, H, PPD);
+        let nearby = vec![network("Skyward", -34, Security::Psk), network("Skyward-3", -50, Security::Sae)];
+        app.set_wlan(Wlan { power: Power::On, networks: nearby.clone(), joined: None });
+        tap(&mut app, &f, &i, Action::JoinNetwork(1));
+        assert!(!app.frame(&f, &i).hits.iter().any(|h| h.action == Action::Toggle(Switch::RememberWlan)), "a WPA3-only network is not remembered");
+        app.back(0);
+        tap(&mut app, &f, &i, Action::JoinNetwork(0));
+        assert!(!app.state.remember_wlan, "off until asked for");
+        tap(&mut app, &f, &i, Action::Toggle(Switch::RememberWlan));
+        type_text(&mut app, &f, &i, "secretpw");
+        let fx = tap(&mut app, &f, &i, Action::Type(Cap::Enter));
+        assert!(matches!(&fx[..], [Effect::JoinWlan { password: Secret(WlanKey::Password(p)), .. }] if p == "secretpw"), "joined with the password typed");
+        assert!(app.state.known_wlans.is_empty(), "not remembered before it is joined");
+        assert_eq!(Settings::of(&app.state).wlans, Vec::new());
+
+        app.set_wlan(connected("Skyward"));
+        let key = skyward_net::supplicant::psk(b"Skyward", "secretpw");
+        assert_eq!(app.state.known_wlans, [KnownWlan { ssid: b"Skyward".to_vec(), psk: key }]);
+        let kept = Settings::of(&app.state);
+        let text = kept.text();
+        assert!(text.contains(&hex::encode(key)) && !text.contains("secretpw"), "the key is kept, not the password: {text}");
+        assert!(!format!("{kept:?}").contains(&hex::encode(key)), "what is printed of the settings leaves the key out");
+
+        // The next start reads it back, and joins with the key, asking for nothing.
+        let mut next = App::new(Screen::Wlan, W, H, PPD);
+        Settings::read(&text).unwrap().apply(&mut next.state);
+        assert_eq!(next.state.known_wlans, app.state.known_wlans);
+        next.set_wlan(Wlan { power: Power::On, networks: nearby.clone(), joined: None });
+        let fx = tap(&mut next, &f, &i, Action::JoinNetwork(0));
+        let with_key = Effect::JoinWlan { ssid: b"Skyward".to_vec(), name: "Skyward".into(), security: Security::Psk, password: Secret(WlanKey::Psk(key)) };
+        assert_eq!(fx, vec![with_key]);
+        assert_eq!(next.screen(), Screen::Wlan, "no password page");
+
+        // A key the network refuses, as after its password changed, is forgotten.
+        next.set_wlan(joined("Skyward", Joining::WrongPassword));
+        assert!(next.state.known_wlans.is_empty());
+
+        // And one not joined is forgotten from its details.
+        Settings::read(&text).unwrap().apply(&mut next.state);
+        next.set_wlan(Wlan { power: Power::On, networks: nearby, joined: None });
+        tap(&mut next, &f, &i, Action::NetworkDetails(0));
+        assert_eq!(next.screen(), Screen::WlanNetwork);
+        assert_eq!(tap(&mut next, &f, &i, Action::LeaveNetwork), Vec::new(), "nothing joined to leave");
+        assert!(next.state.known_wlans.is_empty());
+        let mut bad = Settings::read(&text).unwrap();
+        bad.wlans[0].psk.truncate(10);
+        bad.apply(&mut next.state);
+        assert!(next.state.known_wlans.is_empty(), "a key cut short is left out");
     }
 
     #[test]
