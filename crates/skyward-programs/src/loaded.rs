@@ -123,18 +123,26 @@ enum Taken {
 /// a file names for its loader are not looked in: the copies are all in
 /// one folder.
 pub fn taken(program: &Path, folders: &[PathBuf], own: &Path) -> Result<Vec<PathBuf>> {
+    taken_for(&asks(program)?.libraries, folders, own).with_context(|| format!("{} asks for it", program.display()))
+}
+
+/// The libraries to copy for the libraries named to be opened from a
+/// folder of their own, as a program opens them while it runs, by name:
+/// the named ones where they are copied, and what they ask for, taken as
+/// [`taken`] takes them.
+pub fn taken_for(names: &[String], folders: &[PathBuf], own: &Path) -> Result<Vec<PathBuf>> {
     let mut taken = HashMap::new();
     let mut taking = HashSet::new();
-    for name in asks(program)?.libraries {
-        if !take(&name, folders, own, &mut taken, &mut taking)? {
-            anyhow::bail!("{} asks for {name}, which no folder has with all it asks for", program.display());
+    for name in names {
+        if !take(name, folders, own, &mut taken, &mut taking)? {
+            anyhow::bail!("no folder has {name} with all it asks for");
         }
     }
     // What was taken while a library that was then passed over was looked
     // at is copied only where the program comes to it otherwise.
     let mut out = Vec::new();
     let mut seen = HashSet::from([LOADER.to_string()]);
-    let mut loading = VecDeque::from(asks(program)?.libraries);
+    let mut loading = VecDeque::from(names.to_vec());
     while let Some(name) = loading.pop_front() {
         if !seen.insert(name.clone()) {
             continue;

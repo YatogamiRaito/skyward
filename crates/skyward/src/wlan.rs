@@ -671,7 +671,8 @@ fn bring_up(cfg: &Config, modules: &[PathBuf], helpers: &mut Vec<Child>) -> Resu
                 fs::write(&w.path, &w.value).with_context(|| format!("write {} to {}", w.value, w.path))?;
                 thread::sleep(Duration::from_millis(w.wait_ms));
             }
-            wait_for(&net, &cfg.interface)
+            wait_for(&net, &cfg.interface)?;
+            say_what_helpers_hold(helpers)
         })();
         if let Some(Err(e)) = firmware.map(|at| skyward_block::mount::umount(&at)) {
             skyward_sys::kmsg(&format!("the WLAN's firmware partition stays mounted: {e:#}"))?;
@@ -724,7 +725,10 @@ fn start_helpers(wanted: &[Helper]) -> Result<Vec<Child>> {
             let to = bin.join(from.file_name().with_context(|| format!("{} names no file", helper.path))?);
             fs::copy(from, &to).with_context(|| format!("copy {} to {}", from.display(), to.display()))?;
             fs::set_permissions(&to, fs::Permissions::from_mode(0o755)).with_context(|| format!("let {} run", to.display()))?;
-            for library in skyward_programs::loaded::taken(from, &folders, Path::new(OWN_LIBRARIES))? {
+            let own = Path::new(OWN_LIBRARIES);
+            let mut libraries = skyward_programs::loaded::taken(from, &folders, own)?;
+            libraries.extend(skyward_programs::loaded::taken_for(&helper.opens, &folders, own).with_context(|| format!("{} opens it", helper.path))?);
+            for library in libraries {
                 let into = lib.join(library.file_name().expect("a library is a file"));
                 if !into.exists() {
                     fs::copy(&library, &into).with_context(|| format!("copy {} to {}", library.display(), into.display()))?;
@@ -751,6 +755,36 @@ fn start_helpers(wanted: &[Helper]) -> Result<Vec<Child>> {
         thread::sleep(HELPER_SETTLE);
     }
     Ok(started)
+}
+
+/// Say on the kernel's log which files of a partition the helpers have
+/// open or mapped: each keeps its partition from being taken apart, as an
+/// install does, for as long as the WLAN runs.
+fn say_what_helpers_hold(helpers: &[Child]) -> Result<()> {
+    for child in helpers {
+        let pid = child.id();
+        let maps = fs::read_to_string(format!("/proc/{pid}/maps")).unwrap_or_default();
+        let held = held_from_partitions(&maps);
+        if !held.is_empty() {
+            skyward_sys::kmsg(&format!("the WLAN's helper {pid} holds {}", held.join(", ")))?;
+        }
+    }
+    Ok(())
+}
+
+/// The files `maps`, as /proc/<pid>/maps writes it, has mapped from
+/// anywhere but memory: the helpers' own copies and the recovery's own
+/// files are in memory, and so is what the kernel names in brackets.
+fn held_from_partitions(maps: &str) -> Vec<String> {
+    let mut held: Vec<String> = maps
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(5))
+        .filter(|file| file.starts_with('/') && !file.starts_with(HELPERS) && !file.starts_with("/system/") && !file.starts_with("/skyward/") && !file.starts_with("/dev/"))
+        .map(str::to_string)
+        .collect();
+    held.sort();
+    held.dedup();
+    held
 }
 
 /// Whether what the driver answered says it has the interface but is not

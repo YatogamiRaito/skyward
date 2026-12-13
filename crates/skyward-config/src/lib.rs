@@ -211,6 +211,11 @@ pub struct Helper {
     /// What it is given after its path.
     #[serde(default)]
     pub args: Vec<String>,
+    /// Libraries it opens by name as it runs, which nothing in the program
+    /// says it asks for: copied beside the ones it asks for, so that it
+    /// finds them there and not on the partition it came from.
+    #[serde(default)]
+    pub opens: Vec<String>,
 }
 
 /// The partition holding the firmware images of a phone's processors and
@@ -719,6 +724,9 @@ impl DeviceConfig {
             ensure!(wlan.probe.starts_with("http://"), "[wlan] probe: {} is not a plain HTTP address", wlan.probe);
             for helper in &wlan.helpers {
                 ensure!(from_the_top(Path::new(&helper.path)), "[wlan] helpers: {} is not an absolute path", helper.path);
+                for name in &helper.opens {
+                    ensure!(!name.is_empty() && !name.contains('/'), "[wlan] helpers: {} opens {name}, which is not a library's name", helper.path);
+                }
             }
             if let Some(partition) = &wlan.firmware_partition {
                 ensure!(!partition.is_empty() && !partition.contains('/'), "[wlan] firmware_partition: {partition} is not a partition's name");
@@ -1089,6 +1097,7 @@ mod tests {
         assert_eq!(wlan.firmware_partition.as_deref(), Some("apnhlos"));
         let helpers: Vec<&str> = wlan.helpers.iter().map(|h| h.path.as_str()).collect();
         assert_eq!(helpers, ["/vendor/bin/qrtr-ns", "/vendor/bin/cnss-daemon"], "the name service first");
+        assert_eq!(wlan.helpers[1].opens, ["libqti-perfd-client.so"], "cnss-daemon opens the perf client by name");
         let writes: Vec<&str> = wlan.writes.iter().map(|w| w.path.as_str()).collect();
         assert_eq!(writes, ["/dev/ipa", "/sys/kernel/cnss/fs_ready", "/dev/wlan"], "the accelerator before the chip, the driver last");
         assert_eq!(wlan.supplicant, format!("/{}", ramdisk::SUPPLICANT));

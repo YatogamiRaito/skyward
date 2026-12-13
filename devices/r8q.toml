@@ -123,7 +123,9 @@ modules = []
 firmware_partition = "apnhlos"
 helpers = [
     { path = "/vendor/bin/qrtr-ns", args = ["-f"] },
-    { path = "/vendor/bin/cnss-daemon", args = ["-n", "-l"] },
+    # opens: the library ro.vendor.extension_library names, which cnss-daemon opens by name as it starts.
+    # Found on /vendor, it kept /vendor busy for as long as the WLAN ran (measured, 2026-12-13).
+    { path = "/vendor/bin/cnss-daemon", args = ["-n", "-l"], opens = ["libqti-perfd-client.so"] },
 ]
 writes = [
     { path = "/dev/ipa", value = "1", wait_ms = 1000 },
