@@ -826,8 +826,11 @@ impl<L: Link> Connection<L> {
     }
 
     fn bring(&mut self, waiting: &dyn Fn() -> bool) -> Result<(), Error> {
+        // Asking ahead does not stop for a read that waits: where the
+        // kernel reads ahead, one nearly always does, for a block further
+        // on, and the blocks asked for are what keeps the cable busy.
         if let (true, Some(last)) = (self.in_order, self.last) {
-            self.ask_ahead(last, waiting)?;
+            self.ask_ahead(last, &|| false)?;
         }
         let Some(&(_, len)) = self.asked.front() else { return Ok(()) };
         self.step_until(|c| c.arrived_len() >= len, waiting)?;
@@ -1502,7 +1505,13 @@ mod tests {
             read(&mut conn, &offer, &package, 1);
             let before = conn.link.reads;
             conn.bring_next_unless(&|| true);
-            assert_eq!(conn.link.reads, before, "a read waits: the cable is left alone (delayed {delayed}, cut {cuts})");
+            assert_eq!(conn.asked.len(), AHEAD + 1, "the blocks ahead are asked for all the same (delayed {delayed}, cut {cuts})");
+            if delayed {
+                // Asking waits for nothing then, so nothing came off the
+                // cable: the next block was not waited for.
+                assert_eq!(conn.link.reads, before, "a read waits: the next block is not waited for (cut {cuts})");
+                assert_eq!(conn.arrived_len(), 0);
+            }
             // A read waiting every other time: what comes, comes right.
             let flip = std::cell::Cell::new(false);
             let waiting = || {
