@@ -7,6 +7,7 @@ use crate::adb::Link;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,24 @@ const LOOK: Duration = Duration::from_millis(200);
 /// How long a computer that says nothing while a read waits on it is
 /// waited for before it is taken to have gone, as a cable pulled out is.
 const SILENT: Duration = Duration::from_secs(60);
+
+/// What the screen answers a computer asking to be let in: no, once
+/// waiting is stopped or `until` has passed with no answer, so that a
+/// computer the screen is not answering about keeps the listening from
+/// ending by itself no longer than one that never came.
+pub fn answer(answers: &Receiver<bool>, stop: &AtomicBool, until: Instant) -> bool {
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        match answers.recv_timeout(left.min(LOOK)) {
+            Ok(allow) => return allow,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return false,
+        }
+    }
+}
 
 /// The computer's side of a connection over the network.
 pub struct Network {
@@ -230,6 +249,23 @@ mod tests {
         let mut buf = [0u8; 8];
         let n = net.read(&mut buf).unwrap();
         assert_eq!(&buf[..n], b"two", "past the time, once it proved who it is");
+    }
+
+    #[test]
+    fn the_screen_is_waited_for_only_until_listening_would_have_ended() {
+        let (tell, answers) = std::sync::mpsc::channel();
+        let stop = AtomicBool::new(false);
+        tell.send(true).unwrap();
+        assert!(answer(&answers, &stop, Instant::now() + Duration::from_secs(5)));
+        let started = Instant::now();
+        assert!(!answer(&answers, &stop, Instant::now() + Duration::from_millis(300)), "no answer in time is no");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        stop.store(true, Ordering::SeqCst);
+        tell.send(true).unwrap();
+        assert!(!answer(&answers, &stop, Instant::now() + Duration::from_secs(5)), "stopped is no");
+        let (tell, answers) = std::sync::mpsc::channel::<bool>();
+        drop(tell);
+        assert!(!answer(&answers, &AtomicBool::new(false), Instant::now() + Duration::from_secs(5)), "no screen is no");
     }
 
     #[test]

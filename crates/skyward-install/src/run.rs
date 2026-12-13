@@ -325,13 +325,7 @@ fn run_network(ctx: &mut Context, address: std::net::SocketAddr) -> Outcome {
     let gate = adb::Gate::new(allowed, move |key| {
         let _ = kmsg(&format!("install: a computer asks to be let in with key {}", key.fingerprint()));
         events.tell(Event::Pair { fingerprint: key.fingerprint(), name: key.name.clone() });
-        let allow = loop {
-            match answers.recv_timeout(Duration::from_millis(200)) {
-                Ok(allow) => break allow,
-                Err(RecvTimeoutError::Timeout) if !stop.load(Ordering::SeqCst) => {}
-                Err(_) => break false,
-            }
-        };
+        let allow = crate::net::answer(&answers, &stop, started + NETWORK_WAIT);
         let left = NETWORK_WAIT.saturating_sub(started.elapsed()).as_secs();
         events.tell(Event::Listening { address: shown.clone(), seconds: left });
         let _ = kmsg(&format!("install: key {} {}", key.fingerprint(), if allow { "allowed" } else { "refused" }));

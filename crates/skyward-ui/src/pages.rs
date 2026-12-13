@@ -912,6 +912,9 @@ fn place_name(l: Lang, place: Place) -> &'static str {
 }
 
 /// A one-line card on how things stand.
+/// The most of the name a computer gives its key that is shown.
+const NAME_SHOWN: usize = 48;
+
 fn standing<'a>(title: &'a str, color: Rgba, icon: Icon, detail: &'a str) -> Row<'a> {
     Row::new(title).icon(color, icon).subtitle(detail).trail(Trail::None)
 }
@@ -1078,9 +1081,11 @@ pub fn installing(cx: &Ctx) -> Frame {
             let key = texts::installing::pair_key(l, fingerprint);
             let row = Row::new(l.pick(texts::installing::PAIR)).icon(ORANGE, Icon::Shield).subtitle(&key).trail(Trail::None);
             let y = widgets::list(&mut c, t, f, top, &[row]).bottom;
-            let y = match name.is_empty() {
+            // Who made the key, as the computer says: its own words, cut short.
+            let named: String = name.chars().filter(|c| !c.is_control()).take(NAME_SHOWN).collect();
+            let y = match named.is_empty() {
                 true => y,
-                false => widgets::footnote(&mut c, t, f, y, name),
+                false => widgets::footnote(&mut c, t, f, y, &named),
             };
             let allow = Row::new(l.pick(texts::installing::ALLOW)).icon(GREEN, Icon::Shield);
             let refuse = Row::new(l.pick(texts::installing::REFUSE)).icon(RED, Icon::Wipe);
