@@ -22,6 +22,8 @@ pub mod wipe;
 
 #[cfg(target_os = "android")]
 mod ffs;
+#[cfg(any(target_os = "android", test))]
+mod usbring;
 #[cfg(target_os = "android")]
 mod run;
 
