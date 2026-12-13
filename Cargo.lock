@@ -2607,6 +2607,7 @@ dependencies = [
  "abootimg-oxide",
  "android-sparse-image",
  "anyhow",
+ "base64 0.22.1",
  "cms",
  "cpio",
  "flate2",
