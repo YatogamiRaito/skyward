@@ -246,8 +246,13 @@ impl<L: Link + Send + 'static> Source for Pumped<L> {
                     return Err(format!("block {index}: {} bytes for {}", block.len(), out.len()));
                 }
                 out.copy_from_slice(&block);
-                // What was passed over is of no more use.
-                let passed: Vec<u64> = s.ready.range(..index).map(|(&i, _)| i).collect();
+                // What was passed over is of no more use, and nor is what
+                // lies further on than the pump reads ahead: read before
+                // the reader went elsewhere, as the zip's end is read before
+                // its entries, it would fill what may be kept ready and keep
+                // the pump from reading ahead where the reader now is.
+                let ahead = index + READY as u64;
+                let passed: Vec<u64> = s.ready.keys().copied().filter(|&i| i < index || i > ahead).collect();
                 for i in passed {
                     let len = s.ready.remove(&i).map_or(0, |b| b.len());
                     if let Some(fetched) = &self.fetched {

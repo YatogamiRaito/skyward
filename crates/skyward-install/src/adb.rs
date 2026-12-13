@@ -1518,6 +1518,36 @@ mod tests {
     }
 
     #[test]
+    fn after_the_end_is_read_first_as_a_zip_s_is_the_pump_reads_ahead_from_the_start() {
+        use crate::fuse::Source;
+        use crate::pump::READY;
+        let (conn, package, offer) = serving(97, true);
+        let mut pumped = crate::pump::Pumped::new(conn, offer);
+        let read = |pumped: &mut crate::pump::Pumped<Computer>, index: u64| {
+            let mut out = vec![0; offer.block_len(index)];
+            pumped.read_block(index, &mut out).unwrap();
+            let start = index as usize * offer.block_size as usize;
+            assert_eq!(out, package[start..start + out.len()], "block {index}");
+        };
+        // The zip's end, then its script near the end, then its entries
+        // from the start.
+        for index in [96, 95, 90, 91, 92, 0] {
+            read(&mut pumped, index);
+        }
+        let started = std::time::Instant::now();
+        while pumped.ready_now() != (1..=READY as u64).collect::<Vec<_>>() && started.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(pumped.ready_now(), (1..=READY as u64).collect::<Vec<_>>(), "the blocks after the start came, not kept from coming by the end's");
+        for index in 1..offer.blocks() {
+            read(&mut pumped, index);
+        }
+        let mut conn = pumped.into_connection();
+        conn.finish().unwrap();
+        assert_eq!(conn.into_link().ended, Some((*DONE, 0)));
+    }
+
+    #[test]
     fn what_goes_wrong_on_the_cable_is_said_by_the_reads_after_and_the_pump_stops() {
         use crate::fuse::Source;
         let (mut conn, _package, offer) = serving(40, true);
