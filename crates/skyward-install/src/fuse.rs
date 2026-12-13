@@ -288,9 +288,24 @@ pub struct Server {
     fault: Option<Fault>,
     followed: Followed,
     fetched: Fetched,
+    /// How far ahead the kernel may read the package, at the least, in
+    /// bytes; 0 to take what the kernel offers.
+    readahead: u32,
 }
 
+/// How far ahead the kernel is let read the package: four blocks of an
+/// `adb sideload`. Without it the kernel of the S20 FE asked for the package
+/// a page of 4 KiB at a time, 55 000 requests for 225 MB, each a turn of
+/// the FUSE thread; Android's own vold sets its FUSE mounts so too.
+pub const READAHEAD: u32 = 256 * 1024;
+
 impl Server {
+    /// Let the kernel read at least `bytes` ahead, where it asks for less
+    /// as the filesystem starts.
+    pub fn read_ahead(&mut self, bytes: u32) {
+        self.readahead = bytes;
+    }
+
     pub fn new(offer: Offer) -> Server {
         Server {
             offer,
@@ -300,6 +315,7 @@ impl Server {
             fault: None,
             followed: Followed::new(offer),
             fetched: Fetched::default(),
+            readahead: 0,
         }
     }
 
@@ -373,7 +389,9 @@ impl Server {
         }
         let out = fuse_init_out {
             minor: init.minor.min(FUSE_KERNEL_MINOR_VERSION),
-            max_readahead: init.max_readahead,
+            // The kernel keeps the smaller of this and how far its device
+            // reads ahead, which is set before this answer.
+            max_readahead: init.max_readahead.max(self.readahead),
             max_background: 32,
             congestion_threshold: 32,
             max_write: 4096,
@@ -460,12 +478,21 @@ fn error(unique: u64, errno: i32) -> Vec<u8> {
     fuse_out_header { len: size_of::<fuse_out_header>() as u32, error: -errno, unique }.as_bytes().to_vec()
 }
 
+/// The device the kernel made for filesystem `major`:`minor` among those it
+/// lists: named by the numbers, after which some kernels put a word, as the
+/// S20 FE's does (`0:57-fuse`).
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn bdi_of(names: &[String], major: u64, minor: u64) -> Option<&str> {
+    let numbers = format!("{major}:{minor}");
+    names.iter().map(String::as_str).find(|n| *n == numbers || n.strip_prefix(&numbers).is_some_and(|rest| rest.starts_with('-')))
+}
+
 #[cfg(target_os = "android")]
 pub use device::{mount, Mount, Mounted};
 
 #[cfg(target_os = "android")]
 mod device {
-    use super::{Fault, Fetched, Followed, Handled, Server, Source, EXIT, MOUNT_POINT};
+    use super::{Fault, Fetched, Followed, Handled, Server, Source, EXIT, MOUNT_POINT, READAHEAD};
     use crate::adb::Offer;
     use anyhow::{Context, Result};
     use std::ffi::CString;
@@ -484,6 +511,9 @@ mod device {
     pub struct Mounted {
         dev: File,
         offer: Offer,
+        /// Whether the kernel's device for the mount reads ahead as far as
+        /// [`READAHEAD`], so the first answer may ask it to as well.
+        readahead: bool,
     }
 
     /// The filesystem, served from a thread of its own out of `S`.
@@ -520,13 +550,51 @@ mod device {
         if unsafe { libc::mount(source.as_ptr(), target.as_ptr(), kind.as_ptr(), flags, data.as_ptr().cast()) } != 0 {
             return Err(std::io::Error::last_os_error()).context("mount the package at /sideload");
         }
-        Ok(Mounted { dev, offer })
+        // The kernel reads the package ahead only as far as both the device
+        // it made for the mount and the answer to its first request say.
+        let readahead = match read_ahead(point, READAHEAD / 1024) {
+            Ok((was, now)) => {
+                let _ = skyward_sys::kmsg(&format!("install: the package is read ahead {now} KiB (the kernel had {was} KiB)"));
+                now >= u64::from(READAHEAD / 1024)
+            }
+            Err(e) => {
+                let _ = skyward_sys::kmsg(&format!("install: the package is read ahead as the kernel has it: {e:#}"));
+                false
+            }
+        };
+        Ok(Mounted { dev, offer, readahead })
     }
+
+    /// Have the kernel read the filesystem at `point` ahead by `kb` KiB at
+    /// least: how far it did, and does now.
+    fn read_ahead(point: &Path, kb: u32) -> Result<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        let dev = fs::metadata(point).with_context(|| format!("look at {}", point.display()))?.dev();
+        let (major, minor) = (libc::major(dev as libc::dev_t), libc::minor(dev as libc::dev_t));
+        let names: Vec<String> = fs::read_dir(BDI)
+            .with_context(|| format!("list {BDI}"))?
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .collect();
+        let name = super::bdi_of(&names, major as u64, minor as u64).with_context(|| format!("no device {major}:{minor} in {BDI}"))?;
+        let file = Path::new(BDI).join(name).join("read_ahead_kb");
+        let read = || -> Result<u64> { fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?.trim().parse().context("a number of KiB") };
+        let was = read()?;
+        if was < u64::from(kb) {
+            fs::write(&file, kb.to_string()).with_context(|| format!("write {}", file.display()))?;
+        }
+        Ok((was, read()?))
+    }
+
+    /// Where the kernel lists the devices filesystems read through.
+    const BDI: &str = "/sys/class/bdi";
 
     impl Mounted {
         /// Serve the package from `source`.
         pub fn serve<S: Source + Send + 'static>(self, source: S) -> Mount<S> {
             let mut server = Server::new(self.offer);
+            if self.readahead {
+                server.read_ahead(READAHEAD);
+            }
             let followed = server.followed();
             let fetched = server.fetched();
             let thread = thread::Builder::new()
@@ -697,6 +765,29 @@ mod tests {
         assert!(matches!(exit, Handled::Exit(_)));
         let forget = server.handle(&request_raw(fuse_opcode::FUSE_FORGET, PACKAGE_ID, &[0; 8]), &mut fetch).unwrap();
         assert_eq!(forget, Handled::Silent);
+    }
+
+    #[test]
+    fn the_device_of_a_mount_is_found_by_its_numbers_with_or_without_a_word_after() {
+        let names: Vec<String> = ["0:5", "0:57-fuse", "0:570", "253:0", "0:58"].map(String::from).to_vec();
+        assert_eq!(bdi_of(&names, 0, 57), Some("0:57-fuse"));
+        assert_eq!(bdi_of(&names, 0, 5), Some("0:5"));
+        assert_eq!(bdi_of(&names, 0, 59), None);
+    }
+
+    #[test]
+    fn the_first_answer_lets_the_kernel_read_ahead_at_least_as_far_as_asked() {
+        let mut server = Server::new(Offer { size: 1 << 20, block_size: 65536 });
+        let mut fetch = |_: u64, _: &mut [u8]| -> Result<(), String> { unreachable!() };
+        let init = fuse_init_in { major: 7, minor: 31, max_readahead: 4096, flags: 0 };
+        let (_, body) = split(server.handle(&request(fuse_opcode::FUSE_INIT, 0, &init), &mut fetch).unwrap());
+        assert_eq!(fuse_init_out::read_from_prefix(&body).unwrap().0.max_readahead, 4096, "as the kernel has it, unless asked");
+        server.read_ahead(READAHEAD);
+        let (_, body) = split(server.handle(&request(fuse_opcode::FUSE_INIT, 0, &init), &mut fetch).unwrap());
+        assert_eq!(fuse_init_out::read_from_prefix(&body).unwrap().0.max_readahead, READAHEAD);
+        let more = fuse_init_in { max_readahead: 1 << 20, ..init };
+        let (_, body) = split(server.handle(&request(fuse_opcode::FUSE_INIT, 0, &more), &mut fetch).unwrap());
+        assert_eq!(fuse_init_out::read_from_prefix(&body).unwrap().0.max_readahead, 1 << 20, "never less than the kernel offers");
     }
 
     #[test]
