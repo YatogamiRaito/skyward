@@ -165,16 +165,25 @@ pub fn libraries() -> Result<Option<PathBuf>> {
 }
 
 /// Close the bundle [`libraries`] opens, where it is open, so that nothing
-/// holds the partition it lies on: its loop device lets go of the file as
-/// it is unmounted.
+/// holds the partition it lies on: it is unmounted and its loop device let
+/// go of the file.
 pub fn close_libraries() -> Result<()> {
     let Some(version) = skyward_sys::prop(VENDOR_INTERFACE) else { return Ok(()) };
     let at = Path::new(BUNDLE_MOUNT).join(format!("com.android.vndk.v{version}"));
-    if skyward_block::mount::is_mount_point(&at)? {
-        skyward_block::mount::umount(&at)?;
+    if !skyward_block::mount::is_mount_point(&at)? {
+        return Ok(());
+    }
+    let mounts = fs::read_to_string(MOUNTS).with_context(|| format!("read {MOUNTS}"))?;
+    let device = skyward_block::mount::source_of(&mounts, &at);
+    skyward_block::mount::umount(&at)?;
+    if let Some(device) = device.filter(|d| d.file_name().is_some_and(|n| n.to_string_lossy().starts_with("loop"))) {
+        skyward_block::loopdev::detach(&device)?;
     }
     Ok(())
 }
+
+/// The mount table of the recovery's own processes.
+const MOUNTS: &str = "/proc/self/mounts";
 
 /// Open the bundle of this name where it lies, and give where it is. A
 /// bundle the phone does not carry gives nothing; one already open is left
@@ -362,3 +371,4 @@ fn answering_again(was: Option<u32>) -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
+
