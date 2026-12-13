@@ -181,6 +181,23 @@ impl Boost {
         names.sort();
         for name in names {
             let dir = devfreq.join(&name);
+            // UFS is run flat out by its own driver, which stops scaling its
+            // clocks and sets them to the top where told to; its devfreq
+            // governor cannot be changed while the controller sleeps
+            // (drivers/scsi/ufs/ufshcd.c, clkscale_enable).
+            let scaling = dir.join("device").join("clkscale_enable");
+            if let Ok(was) = fs::read_to_string(&scaling).map(|w| w.trim().to_string()) {
+                if was != "0" {
+                    match fs::write(&scaling, "0") {
+                        Ok(()) => {
+                            self.done.push(format!("{name} clocks scaled {was} -> 0, at the top"));
+                            self.buses.push((scaling, was));
+                        }
+                        Err(e) => self.done.push(format!("{name}: stop scaling its clocks: {e}")),
+                    }
+                }
+                continue;
+            }
             let offers = fs::read_to_string(dir.join("available_governors")).is_ok_and(|a| a.split_whitespace().any(|g| g == "performance"));
             if !offers {
                 continue;
@@ -390,6 +407,9 @@ mod tests {
             fs::write(devfreq.join(name).join("governor"), format!("{governor}\n")).unwrap();
             fs::write(devfreq.join(name).join("available_governors"), format!("{offers}\n")).unwrap();
         }
+        // The S20 FE's UFS: its clocks scale, stopped by its own driver.
+        fs::create_dir_all(devfreq.join("1d84000.ufshc/device")).unwrap();
+        fs::write(devfreq.join("1d84000.ufshc/device/clkscale_enable"), "1\n").unwrap();
         let interrupts = root.join("interrupts");
         fs::write(&interrupts, "           CPU0       CPU1\n 32:   1   0   GICv3  32 Level     arch_timer\n215:   9000   0   GICv3 165 Level     a600000.dwc3\n216:   1   0   GICv3 162 Level     dwc3_msm_hs_phy\nIPI0:  5  5  Rescheduling interrupts\n").unwrap();
         let irq = root.join("irq");
@@ -399,9 +419,12 @@ mod tests {
         }
         let boost = Boost::start_in(&Places { cpufreq: &cpufreq, sleep: &sleep, devfreq: &devfreq, interrupts: &interrupts, irq: &irq });
         let governor = |name: &str| read(&devfreq.join(name).join("governor"));
-        for name in ["soc:qcom,cpu-cpu-llcc-bw", "soc:qcom,cpu-llcc-ddr-bw", "soc:qcom,cpu0-cpu-l3-lat", "1d84000.ufshc"] {
+        for name in ["soc:qcom,cpu-cpu-llcc-bw", "soc:qcom,cpu-llcc-ddr-bw", "soc:qcom,cpu0-cpu-l3-lat"] {
             assert_eq!(governor(name), "performance", "{name}");
         }
+        let scaling = devfreq.join("1d84000.ufshc/device/clkscale_enable");
+        assert_eq!(read(&scaling), "0", "UFS stops scaling its clocks");
+        assert_eq!(governor("1d84000.ufshc"), "simple_ondemand", "through its driver, not its governor");
         assert_eq!(governor("3d00000.qcom,kgsl-3d0"), "msm-adreno-tz", "the GPU is left alone");
         assert_eq!(governor("soc:qcom,gpubw"), "bw_vbif", "and its bus");
         assert_eq!(governor("soc:qcom,npu-npu-ddr-bw"), "bw_hwmon", "one without performance is left as it is");
@@ -412,6 +435,7 @@ mod tests {
         drop(boost);
         assert_eq!(governor("soc:qcom,cpu-cpu-llcc-bw"), "bw_hwmon");
         assert_eq!(governor("1d84000.ufshc"), "simple_ondemand");
+        assert_eq!(read(&scaling), "1", "and scales them again after");
         assert_eq!(read(&irq.join("215/smp_affinity_list")), "0-7");
         fs::remove_dir_all(root).unwrap();
     }

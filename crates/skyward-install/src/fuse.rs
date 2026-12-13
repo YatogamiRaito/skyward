@@ -608,7 +608,13 @@ mod device {
         let read = || -> Result<u64> { fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?.trim().parse().context("a number of KiB") };
         let was = read()?;
         if was < u64::from(kb) {
-            fs::write(&file, kb.to_string()).with_context(|| format!("write {}", file.display()))?;
+            // Samsung's kernels take a number only after "temporary ", and
+            // say a bare one was written while they drop it
+            // (mm/backing-dev.c, read_ahead_kb_store); others take the
+            // bare number, and refuse the word.
+            if fs::write(&file, format!("temporary {kb}")).is_err() || read()? < u64::from(kb) {
+                fs::write(&file, kb.to_string()).with_context(|| format!("write {}", file.display()))?;
+            }
         }
         Ok((was, read()?))
     }
