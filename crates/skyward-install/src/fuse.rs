@@ -71,9 +71,10 @@ pub trait Source {
     fn count_into(&mut self, _fetched: Fetched) {}
 
     /// Bring in what the next read will most likely want, while the reader
-    /// is busy with what it was just given. What goes wrong meanwhile is
-    /// for the next read to say.
-    fn ahead(&mut self) {}
+    /// is busy with what it was just given, and stop as soon as `waiting`
+    /// says a read waits: it may want what is here already. What goes
+    /// wrong meanwhile is for the next read to say.
+    fn ahead(&mut self, _waiting: &dyn Fn() -> bool) {}
 }
 
 /// The computer, sending the package with `adb sideload`.
@@ -86,8 +87,8 @@ impl<L: Link> Source for Connection<L> {
         self.count_dropped(fetched);
     }
 
-    fn ahead(&mut self) {
-        self.bring_next();
+    fn ahead(&mut self, waiting: &dyn Fn() -> bool) {
+        self.bring_next_unless(waiting);
     }
 }
 
@@ -668,13 +669,22 @@ mod device {
                 Handled::Reply(r) => {
                     answer(dev, &r)?;
                     // The reader has what it asked for and works on it; the
-                    // next block comes in meanwhile.
-                    source.ahead();
+                    // next block comes in meanwhile, until the reader asks
+                    // again: a reader of a few KiB at a time asks again
+                    // soon, most often for what is here already.
+                    source.ahead(&|| asked(dev));
                 }
                 Handled::Silent => {}
                 Handled::Exit(r) => return answer(dev, &r),
             }
         }
+    }
+
+    /// Whether the kernel has a request waiting to be read.
+    fn asked(dev: &File) -> bool {
+        let mut fd = libc::pollfd { fd: dev.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        let ready = unsafe { libc::poll(&mut fd, 1, 0) };
+        ready > 0 && fd.revents & libc::POLLIN != 0
     }
 
     /// Write a reply; the kernel refuses one whose request was interrupted

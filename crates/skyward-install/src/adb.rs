@@ -472,19 +472,59 @@ impl<L: Link> Connection<L> {
     /// ended its write, so a read can bring part of a packet, several, or
     /// nothing at all.
     fn fill(&mut self, n: usize) -> Result<(), Error> {
+        while self.inbox.len() - self.inbox_at < n {
+            self.read_chunk()?;
+        }
+        Ok(())
+    }
+
+    /// Take one read's worth off the cable into the inbox.
+    fn read_chunk(&mut self) -> Result<(), Error> {
         if self.inbox_at > 0 && (self.inbox_at == self.inbox.len() || self.inbox_at >= self.inbox.len() / 2) {
             self.inbox.drain(..self.inbox_at);
             self.inbox_at = 0;
         }
-        while self.inbox.len() - self.inbox_at < n {
-            let got = match self.link.read(&mut self.chunk) {
-                Ok(got) => got,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(Error::Interrupted),
-                Err(e) => return Err(Error::Io(e)),
-            };
-            self.inbox.extend_from_slice(&self.chunk[..got]);
-        }
+        let got = match self.link.read(&mut self.chunk) {
+            Ok(got) => got,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(Error::Interrupted),
+            Err(e) => return Err(Error::Io(e)),
+        };
+        self.inbox.extend_from_slice(&self.chunk[..got]);
         Ok(())
+    }
+
+    /// Whether a whole packet is in the inbox, or one that cannot be read,
+    /// which taking it says.
+    fn has_packet(&self) -> bool {
+        let rest = &self.inbox[self.inbox_at..];
+        let Some(head) = rest.get(..HEADER_LEN) else { return false };
+        match Header::parse(head.try_into().expect("a header's length")) {
+            Ok(header) => rest.len() >= HEADER_LEN + header.len as usize,
+            Err(_) => true,
+        }
+    }
+
+    /// Take what the computer says until `done`, or until `waiting` says a
+    /// read waits and nothing more has come whole: whether it is done. The
+    /// cable is read one chunk at a time, so a read that comes in waits at
+    /// most for one.
+    fn step_until(&mut self, done: impl Fn(&Self) -> bool, waiting: &dyn Fn() -> bool) -> Result<bool, Error> {
+        loop {
+            if done(self) {
+                return Ok(true);
+            }
+            if !self.has_packet() {
+                if waiting() {
+                    return Ok(false);
+                }
+                self.read_chunk()?;
+                continue;
+            }
+            match self.incoming()? {
+                Incoming::Ready(given) => self.mark_writable(given),
+                Incoming::Data(data) => self.arrive(data)?,
+            }
+        }
     }
 
     pub fn receive(&mut self) -> Result<Packet, Error> {
@@ -742,10 +782,13 @@ impl<L: Link> Connection<L> {
     /// Ask for the blocks after `index` that are not asked for yet, up to
     /// [`AHEAD`] of them and never past the package's end, which the
     /// computer takes as a broken request.
-    fn ask_ahead(&mut self, index: u64) -> Result<(), Error> {
+    fn ask_ahead(&mut self, index: u64, waiting: &dyn Fn() -> bool) -> Result<(), Error> {
         let Some(offer) = self.offer else { return Ok(()) };
         let mut next = self.asked.back().map_or(index + 1, |&(i, _)| i + 1).max(index + 1);
         while self.asked.len() <= AHEAD && next < offer.blocks() {
+            if !self.step_until(|c| c.stream.is_none_or(|s| s.may_write()), waiting)? {
+                return Ok(());
+            }
             self.ask(next, offer.block_len(next))?;
             next += 1;
         }
@@ -761,11 +804,19 @@ impl<L: Link> Connection<L> {
     /// does not touch the cable at all. What goes wrong is kept for the next
     /// read to say.
     pub fn bring_next(&mut self) {
+        self.bring_next_unless(&|| false);
+    }
+
+    /// [`bring_next`], stopping once `waiting` says a read waits: what it
+    /// wants may be here already, and is then not held up by the cable.
+    ///
+    /// [`bring_next`]: Connection::bring_next
+    pub fn bring_next_unless(&mut self, waiting: &dyn Fn() -> bool) {
         if self.broken.is_some() {
             return;
         }
         let started = std::time::Instant::now();
-        let brought = self.bring();
+        let brought = self.bring(waiting);
         if let Some(counts) = &self.dropped {
             counts.brought(started.elapsed().as_nanos() as u64);
         }
@@ -774,17 +825,12 @@ impl<L: Link> Connection<L> {
         }
     }
 
-    fn bring(&mut self) -> Result<(), Error> {
+    fn bring(&mut self, waiting: &dyn Fn() -> bool) -> Result<(), Error> {
         if let (true, Some(last)) = (self.in_order, self.last) {
-            self.ask_ahead(last)?;
+            self.ask_ahead(last, waiting)?;
         }
         let Some(&(_, len)) = self.asked.front() else { return Ok(()) };
-        while self.arrived_len() < len {
-            match self.incoming()? {
-                Incoming::Ready(given) => self.mark_writable(given),
-                Incoming::Data(data) => self.arrive(data)?,
-            }
-        }
+        self.step_until(|c| c.arrived_len() >= len, waiting)?;
         Ok(())
     }
 
@@ -1438,6 +1484,38 @@ mod tests {
         assert_eq!(opened.remote, REMOTE + 1, "the first, with room nobody agreed to, was closed");
         let said = conn.link.heard();
         assert_eq!((said[0].command, said[0].arg0, said[0].arg1), (CLSE, 0, REMOTE));
+    }
+
+    #[test]
+    fn bringing_stops_for_a_read_that_waits_and_the_blocks_still_come_right() {
+        for (delayed, cuts) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (mut conn, package, offer) = serving(60, true);
+            if delayed {
+                delay(&mut conn);
+            }
+            if cuts {
+                conn.link.cuts = Some(Lcg(5));
+            }
+            // As soon as a read waits, nothing more is taken off the cable.
+            // Read in order, so the next blocks are worth asking for.
+            read(&mut conn, &offer, &package, 0);
+            read(&mut conn, &offer, &package, 1);
+            let before = conn.link.reads;
+            conn.bring_next_unless(&|| true);
+            assert_eq!(conn.link.reads, before, "a read waits: the cable is left alone (delayed {delayed}, cut {cuts})");
+            // A read waiting every other time: what comes, comes right.
+            let flip = std::cell::Cell::new(false);
+            let waiting = || {
+                flip.set(!flip.get());
+                flip.get()
+            };
+            for index in 2..offer.blocks() {
+                read(&mut conn, &offer, &package, index);
+                conn.bring_next_unless(&waiting);
+            }
+            conn.finish().unwrap();
+            assert_eq!(conn.into_link().ended, Some((*DONE, 0)), "delayed {delayed}, cut {cuts}");
+        }
     }
 
     #[test]
