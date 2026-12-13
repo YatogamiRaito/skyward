@@ -8,7 +8,8 @@
 //! one after the other, 298 s of 303.
 //!
 //! Here the connection runs on its own thread, the pump: it takes blocks in
-//! order ahead of the reads, up to [`READY`] of them, acknowledging each as
+//! order ahead of the reads, up to [`READY`] of them unless told another
+//! number ([`Pumped::holding`]), acknowledging each as
 //! it comes, so the cable keeps going while the program works. A read takes
 //! its block from what is ready, or has the pump bring it and waits; a read
 //! elsewhere than where the pump is moves the pump there.
@@ -25,8 +26,9 @@ use std::time::Instant;
 /// stretches of work between reads.
 pub const READY: usize = 32;
 
-#[derive(Default)]
 struct State {
+    /// How many blocks may wait to be read: [`READY`] unless told.
+    room: usize,
     /// The block a read waits for, where it is not ready.
     want: Option<u64>,
     /// Blocks taken in and not read yet, by index.
@@ -86,11 +88,28 @@ pub struct Pumped<L: Link + Send + 'static> {
     reads: Vec<Read>,
 }
 
+impl State {
+    fn new(room: usize) -> State {
+        State {
+            room: room.max(1),
+            want: None,
+            ready: BTreeMap::new(),
+            next: 0,
+            broken: None,
+            stop: false,
+            took_wanted: 0,
+            took_ahead: 0,
+            full_waits: 0,
+            full_nanos: 0,
+        }
+    }
+}
+
 impl<L: Link + Send + 'static> Pumped<L> {
     pub fn new(conn: Connection<L>, offer: Offer) -> Pumped<L> {
         Pumped {
             offer,
-            shared: Arc::new(Shared { state: Mutex::new(State::default()), changed: Condvar::new() }),
+            shared: Arc::new(Shared { state: Mutex::new(State::new(READY)), changed: Condvar::new() }),
             idle: Some(conn),
             pump: None,
             fetched: None,
@@ -155,6 +174,19 @@ impl<L: Link + Send + 'static> Pumped<L> {
         );
     }
 
+    /// Let `blocks` wait to be read instead of [`READY`]: more keeps the
+    /// link going through longer stretches of the program's work, as over a
+    /// network, whose rate comes and goes. Before the first read.
+    pub fn holding(self, blocks: usize) -> Pumped<L> {
+        self.shared.lock().room = blocks.max(1);
+        self
+    }
+
+    /// How many blocks may wait to be read.
+    pub fn room(&self) -> usize {
+        self.shared.lock().room
+    }
+
     #[cfg(test)]
     pub(crate) fn ready_now(&self) -> Vec<u64> {
         self.shared.lock().ready.keys().copied().collect()
@@ -162,7 +194,7 @@ impl<L: Link + Send + 'static> Pumped<L> {
 }
 
 /// Take blocks in until stopped: the one a read wants, or else the next
-/// in order while fewer than [`READY`] are waiting to be read.
+/// in order while fewer than the room for them are waiting to be read.
 /// The time it spends taking blocks off the cable is counted into
 /// `fetched` as brought between reads.
 fn pump<L: Link>(mut conn: Connection<L>, offer: Offer, shared: &Shared, fetched: Option<&Fetched>) -> Connection<L> {
@@ -182,11 +214,11 @@ fn pump<L: Link>(mut conn: Connection<L>, offer: Offer, shared: &Shared, fetched
                     while s.ready.contains_key(&s.next) {
                         s.next += 1;
                     }
-                    if s.ready.len() < READY && s.next < blocks {
+                    if s.ready.len() < s.room && s.next < blocks {
                         break s.next;
                     }
                 }
-                let full = s.ready.len() >= READY;
+                let full = s.ready.len() >= s.room;
                 let waited = Instant::now();
                 s = shared.wait(s);
                 if full {
@@ -251,7 +283,7 @@ impl<L: Link + Send + 'static> Source for Pumped<L> {
                 // the reader went elsewhere, as the zip's end is read before
                 // its entries, it would fill what may be kept ready and keep
                 // the pump from reading ahead where the reader now is.
-                let ahead = index + READY as u64;
+                let ahead = index + s.room as u64;
                 let passed: Vec<u64> = s.ready.keys().copied().filter(|&i| i < index || i > ahead).collect();
                 for i in passed {
                     let len = s.ready.remove(&i).map_or(0, |b| b.len());

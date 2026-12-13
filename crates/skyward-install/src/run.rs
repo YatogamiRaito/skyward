@@ -414,7 +414,13 @@ fn receive<L: Link + Send + 'static>(ctx: &mut Context, mut conn: Connection<L>,
         let (conn, served) = mount.unmount();
         (done, conn, served)
     } else {
-        let mount = mounted.serve(crate::pump::Pumped::new(conn, offer));
+        // How many blocks wait to be read, tried otherwise for a measurement.
+        let mut pumped = crate::pump::Pumped::new(conn, offer);
+        if let Some(room) = skyward_sys::off::tried("ready").and_then(|n| n.parse().ok()) {
+            pumped = pumped.holding(room);
+            let _ = kmsg(&format!("install: the pump keeps {} blocks ready, as tried", pumped.room()));
+        }
+        let mount = mounted.serve(pumped);
         let done = install(ctx, &mount, offer.size, None).unwrap_or_else(Done::Error);
         let (pumped, served) = mount.unmount();
         let _ = kmsg(&format!("install: pump: {}", pumped.summary()));

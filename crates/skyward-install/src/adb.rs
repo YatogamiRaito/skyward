@@ -1829,6 +1829,32 @@ mod tests {
     }
 
     #[test]
+    fn the_pump_keeps_as_many_ready_as_it_is_given_room_for() {
+        use crate::fuse::Source;
+        for room in [1, 60] {
+            let (conn, package, offer) = serving(97, true);
+            let mut pumped = crate::pump::Pumped::new(conn, offer).holding(room);
+            assert_eq!(pumped.room(), room);
+            let mut out = vec![0; offer.block_len(0)];
+            pumped.read_block(0, &mut out).unwrap();
+            let started = std::time::Instant::now();
+            while pumped.ready_now().len() < room && started.elapsed() < std::time::Duration::from_secs(5) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert_eq!(pumped.ready_now(), (1..=room as u64).collect::<Vec<_>>(), "room {room}: as many came, and no more");
+            for index in 1..offer.blocks() {
+                let mut out = vec![0; offer.block_len(index)];
+                pumped.read_block(index, &mut out).unwrap();
+                let start = index as usize * offer.block_size as usize;
+                assert_eq!(out, package[start..start + out.len()], "room {room}: block {index}");
+            }
+        }
+        let (conn, _, offer) = serving(97, true);
+        assert_eq!(crate::pump::Pumped::new(conn, offer).holding(0).room(), 1, "never none");
+    }
+
+    #[test]
     fn the_pump_takes_blocks_in_while_the_reader_works() {
         use crate::fuse::Source;
         use crate::pump::READY;
