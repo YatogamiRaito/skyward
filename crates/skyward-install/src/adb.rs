@@ -373,7 +373,11 @@ const AHEAD: usize = 8;
 /// A connection to the computer's adb.
 pub struct Connection<L> {
     link: L,
+    /// What came off the cable, from `inbox_at` on not taken yet: taken
+    /// packets are stepped over, not moved out, so what follows them is
+    /// moved only once the inbox is empty or half stepped over.
     inbox: Vec<u8>,
+    inbox_at: usize,
     chunk: Vec<u8>,
     version: u32,
     banner: Vec<u8>,
@@ -386,8 +390,12 @@ pub struct Connection<L> {
     /// The blocks asked for and not taken yet, in the order asked, each
     /// with its length.
     asked: VecDeque<(u64, usize)>,
-    /// What has come of them so far, in that order.
+    /// What has come of them so far, in that order, from `arrived_at` on:
+    /// a payload of many blocks, as the computer sends where it does not
+    /// wait for each to be taken, is taken a block at a time without the
+    /// rest moving each time.
     arrived: Vec<u8>,
+    arrived_at: usize,
     /// The block read last, to tell a package read in order.
     last: Option<u64>,
     /// Whether the last read followed the one before it, so the blocks
@@ -406,6 +414,7 @@ impl<L: Link> Connection<L> {
         Connection {
             link,
             inbox: Vec::new(),
+            inbox_at: 0,
             chunk: vec![0; READ_CHUNK],
             version: VERSION,
             banner,
@@ -414,6 +423,7 @@ impl<L: Link> Connection<L> {
             offer: None,
             asked: VecDeque::new(),
             arrived: Vec::new(),
+            arrived_at: 0,
             last: None,
             in_order: false,
             dropped: None,
@@ -432,6 +442,7 @@ impl<L: Link> Connection<L> {
         self.in_order = false;
         self.asked.clear();
         self.arrived.clear();
+        self.arrived_at = 0;
         self.last = None;
     }
 
@@ -444,7 +455,11 @@ impl<L: Link> Connection<L> {
     /// ended its write, so a read can bring part of a packet, several, or
     /// nothing at all.
     fn fill(&mut self, n: usize) -> Result<(), Error> {
-        while self.inbox.len() < n {
+        if self.inbox_at > 0 && (self.inbox_at == self.inbox.len() || self.inbox_at >= self.inbox.len() / 2) {
+            self.inbox.drain(..self.inbox_at);
+            self.inbox_at = 0;
+        }
+        while self.inbox.len() - self.inbox_at < n {
             let got = match self.link.read(&mut self.chunk) {
                 Ok(got) => got,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(Error::Interrupted),
@@ -457,12 +472,14 @@ impl<L: Link> Connection<L> {
 
     pub fn receive(&mut self) -> Result<Packet, Error> {
         self.fill(HEADER_LEN)?;
-        let head: [u8; HEADER_LEN] = self.inbox[..HEADER_LEN].try_into().expect("filled above");
+        let at = self.inbox_at;
+        let head: [u8; HEADER_LEN] = self.inbox[at..at + HEADER_LEN].try_into().expect("filled above");
         let header = Header::parse(&head)?;
         let len = header.len as usize;
         self.fill(HEADER_LEN + len)?;
-        let payload = self.inbox[HEADER_LEN..HEADER_LEN + len].to_vec();
-        self.inbox.drain(..HEADER_LEN + len);
+        let at = self.inbox_at;
+        let payload = self.inbox[at + HEADER_LEN..at + HEADER_LEN + len].to_vec();
+        self.inbox_at += HEADER_LEN + len;
         if self.version < VERSION && checksum(&payload) != header.check {
             return Err(Error::Protocol("payload checksum mismatch".into()));
         }
@@ -522,6 +539,7 @@ impl<L: Link> Connection<L> {
                 Ok(p) => p,
                 Err(Error::Io(e)) if e.kind() == io::ErrorKind::ConnectionAborted => {
                     self.inbox.clear();
+                    self.inbox_at = 0;
                     self.stream = None;
                     continue;
                 }
@@ -625,11 +643,26 @@ impl<L: Link> Connection<L> {
     /// and nothing more.
     fn arrive(&mut self, data: Vec<u8>) -> Result<(), Error> {
         let owed: usize = self.asked.iter().map(|&(_, len)| len).sum();
-        if self.arrived.len() + data.len() > owed {
+        if self.arrived_len() + data.len() > owed {
             return Err(Error::Protocol("data nobody asked for".into()));
         }
-        self.arrived.extend_from_slice(&data);
+        if self.arrived_len() == 0 {
+            // Kept as it came, not copied.
+            self.arrived = data;
+            self.arrived_at = 0;
+        } else {
+            if self.arrived_at >= self.arrived.len() / 2 {
+                self.arrived.drain(..self.arrived_at);
+                self.arrived_at = 0;
+            }
+            self.arrived.extend_from_slice(&data);
+        }
         Ok(())
+    }
+
+    /// How much has come of the blocks asked for and not been taken yet.
+    fn arrived_len(&self) -> usize {
+        self.arrived.len() - self.arrived_at
     }
 
     /// Write on the stream once the computer has taken the last write. The
@@ -665,7 +698,7 @@ impl<L: Link> Connection<L> {
     /// `out`, or nowhere where it is of no use now.
     fn take_asked(&mut self, out: Option<&mut [u8]>) -> Result<(), Error> {
         let (index, len) = *self.asked.front().expect("a block is taken only once asked for");
-        while self.arrived.len() < len {
+        while self.arrived_len() < len {
             match self.incoming()? {
                 Incoming::Ready(given) => self.mark_writable(given),
                 Incoming::Data(data) => self.arrive(data)?,
@@ -676,7 +709,7 @@ impl<L: Link> Connection<L> {
                 if out.len() != len {
                     return Err(Error::Protocol(format!("block {index}: {len} bytes for {}", out.len())));
                 }
-                out.copy_from_slice(&self.arrived[..len]);
+                out.copy_from_slice(&self.arrived[self.arrived_at..self.arrived_at + len]);
             }
             None => {
                 if let Some(dropped) = &self.dropped {
@@ -684,7 +717,7 @@ impl<L: Link> Connection<L> {
                 }
             }
         }
-        self.arrived.drain(..len);
+        self.arrived_at += len;
         self.asked.pop_front();
         Ok(())
     }
@@ -729,7 +762,7 @@ impl<L: Link> Connection<L> {
             self.ask_ahead(last)?;
         }
         let Some(&(_, len)) = self.asked.front() else { return Ok(()) };
-        while self.arrived.len() < len {
+        while self.arrived_len() < len {
             match self.incoming()? {
                 Incoming::Ready(given) => self.mark_writable(given),
                 Incoming::Data(data) => self.arrive(data)?,
@@ -813,6 +846,8 @@ mod tests {
         cuts: Option<Lcg>,
         /// What it has to send, cut that way.
         owed: VecDeque<u8>,
+        /// The longest a cut runs.
+        cut_up_to: usize,
         from_phone: Vec<u8>,
         to_phone: Vec<u8>,
         /// Blocks asked for and not sent yet.
@@ -912,6 +947,7 @@ mod tests {
                 block,
                 cuts: None,
                 owed: VecDeque::new(),
+                cut_up_to: 2 * block,
                 from_phone: Vec::new(),
                 to_phone: Vec::new(),
                 queue: VecDeque::new(),
@@ -995,7 +1031,7 @@ mod tests {
                 if self.owed.is_empty() {
                     return false;
                 }
-                let n = (1 + cuts.next() as usize % (2 * self.block)).min(self.owed.len());
+                let n = (1 + cuts.next() as usize % self.cut_up_to).min(self.owed.len());
                 let data: Vec<u8> = self.owed.drain(..n).collect();
                 self.write(data);
                 return true;
@@ -1178,7 +1214,7 @@ mod tests {
             conn.count_dropped(counts.clone());
             for index in 0..offer.blocks() {
                 if index > 1 {
-                    assert!(conn.arrived.len() >= offer.block_len(index), "block {index} came in before it was read");
+                    assert!(conn.arrived_len() >= offer.block_len(index), "block {index} came in before it was read");
                     let before = conn.link.reads;
                     read(&mut conn, &offer, &package, index);
                     assert_eq!(conn.link.reads, before, "block {index} waited on the cable as it was read (OKAYs late: {okays_late})");
@@ -1196,6 +1232,23 @@ mod tests {
             if delayed {
                 assert!(computer.most_unacked > 4 * offer.block_size as i64, "the computer sent blocks ahead without waiting for each to be taken");
             }
+        }
+    }
+
+    #[test]
+    fn many_blocks_in_one_payload_are_taken_a_block_at_a_time_without_moving_the_rest() {
+        for seed in 1..=4u64 {
+            let (mut conn, package, offer) = serving(97, true);
+            delay(&mut conn);
+            conn.link.cuts = Some(Lcg(seed));
+            conn.link.cut_up_to = 16 * offer.block_size as usize;
+            for index in 0..offer.blocks() {
+                read(&mut conn, &offer, &package, index);
+                conn.bring_next();
+                assert!(conn.arrived.len() <= 2 * (AHEAD + 2) * offer.block_size as usize, "seed {seed}: what came is kept no longer than it is of use");
+            }
+            conn.finish().unwrap();
+            assert_eq!(conn.into_link().ended, Some((*DONE, 0)), "seed {seed}");
         }
     }
 

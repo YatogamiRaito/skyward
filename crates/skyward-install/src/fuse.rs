@@ -423,9 +423,13 @@ impl Server {
             return error(unique, libc::EIO);
         }
         let block_size = u64::from(self.offer.block_size);
-        let mut data = Vec::with_capacity(size);
+        // The answer is made in place behind room for its header, so the
+        // bytes are copied out of the block once.
+        let head = size_of::<fuse_out_header>();
+        let mut out = Vec::with_capacity(head + size);
+        out.resize(head, 0);
         let mut at = offset;
-        while data.len() < size {
+        while out.len() - head < size {
             let index = at / block_size;
             let within = (at % block_size) as usize;
             if let Err(e) = self.load(index, fetch) {
@@ -433,11 +437,13 @@ impl Server {
                 return error(unique, libc::EIO);
             }
             self.followed.reach(index);
-            let take = (block_size as usize - within).min(size - data.len());
-            data.extend_from_slice(&self.block[within..within + take]);
+            let take = (block_size as usize - within).min(size - (out.len() - head));
+            out.extend_from_slice(&self.block[within..within + take]);
             at += take as u64;
         }
-        reply(unique, &data)
+        let header = fuse_out_header { len: out.len() as u32, error: 0, unique };
+        out[..head].copy_from_slice(header.as_bytes());
+        out
     }
 
     /// Bring block `index` into `block`. The last block is padded with
