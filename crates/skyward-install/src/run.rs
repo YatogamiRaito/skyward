@@ -1206,17 +1206,36 @@ fn run_binary(ctx: &Context) -> Result<(i32, bool)> {
     // The script keeps its end of the request pipe across exec, makes files
     // as Android's recovery has it make them, and leads a process group of
     // its own, for what it leaves running to be ended with it.
+    //
+    // Its threads unpack the system's images one stream at a time, each on
+    // one core, so they run on the fast clusters, where each step is done
+    // soonest; the kernel still picks which of those cores.
+    let fast = skyward_sys::cpu::fast_cpus();
+    let pin = !fast.is_empty();
+    let mut cores: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    for &cpu in &fast {
+        unsafe { libc::CPU_SET(cpu, &mut cores) };
+    }
     unsafe {
         command.pre_exec(move || {
             libc::umask(0o022);
             if libc::setpgid(0, 0) == -1 || libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
                 return Err(io::Error::last_os_error());
             }
+            // Only a choice of cores: where it is refused, the script
+            // runs where the kernel puts it.
+            if pin {
+                libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), &cores);
+            }
             Ok(())
         });
     }
     let mut child = command.spawn().with_context(|| format!("start {BINARY}"))?;
     let group = Group(child.id() as libc::pid_t);
+    let _ = kmsg(&format!("install: the script runs on CPUs {fast:?}"));
+    if let Pace::Running { recorder: Some(recorder), .. } = &ctx.pace {
+        recorder.watch(child.id());
+    }
     ctx.send(Event::Running);
     // The outputs close once only the script and what it runs hold them.
     drop(command);

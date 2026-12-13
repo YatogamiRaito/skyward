@@ -141,6 +141,31 @@ fn policies(cpufreq: &Path) -> Result<Vec<PathBuf>> {
     Ok(policies)
 }
 
+/// The CPUs of every cluster but the slowest: where work that runs on one
+/// core at a time is done soonest. Empty where there is only one cluster,
+/// where they all run as fast, or where it cannot be told.
+pub fn fast_cpus() -> Vec<usize> {
+    fast_cpus_in(Path::new(CPUFREQ))
+}
+
+fn fast_cpus_in(cpufreq: &Path) -> Vec<usize> {
+    let read = |p: &Path, file: &str| fs::read_to_string(p.join(file)).ok();
+    let clusters: Option<Vec<(u64, Vec<usize>)>> = policies(cpufreq)
+        .unwrap_or_default()
+        .iter()
+        .map(|p| {
+            let top = read(p, "cpuinfo_max_freq")?.trim().parse().ok()?;
+            let cpus = read(p, "related_cpus")?.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?;
+            Some((top, cpus))
+        })
+        .collect();
+    let Some(clusters) = clusters else { return Vec::new() };
+    let Some(slowest) = clusters.iter().map(|&(top, _)| top).min() else { return Vec::new() };
+    let mut fast: Vec<usize> = clusters.into_iter().filter(|&(top, _)| top > slowest).flat_map(|(_, cpus)| cpus).collect();
+    fast.sort_unstable();
+    fast
+}
+
 /// Each cluster's frequency now, in kHz, by its policy's name; a cluster
 /// whose frequency cannot be read is left out.
 pub fn frequencies() -> Vec<(String, u64)> {
@@ -181,6 +206,22 @@ mod tests {
 
     fn read(path: &Path) -> String {
         fs::read_to_string(path).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn the_fast_cpus_are_those_of_every_cluster_but_the_slowest() {
+        let (cpufreq, _) = phone("fast", &[("policy0", "walt"), ("policy4", "walt"), ("policy7", "walt")], "N");
+        for (policy, top, cpus) in [("policy0", "1804800", "0 1 2 3"), ("policy4", "2419200", "4 5 6"), ("policy7", "2841600", "7")] {
+            fs::write(cpufreq.join(policy).join("cpuinfo_max_freq"), format!("{top}\n")).unwrap();
+            fs::write(cpufreq.join(policy).join("related_cpus"), format!("{cpus}\n")).unwrap();
+        }
+        assert_eq!(fast_cpus_in(&cpufreq), vec![4, 5, 6, 7]);
+        fs::write(cpufreq.join("policy4").join("cpuinfo_max_freq"), "1804800\n").unwrap();
+        fs::write(cpufreq.join("policy7").join("cpuinfo_max_freq"), "1804800\n").unwrap();
+        assert!(fast_cpus_in(&cpufreq).is_empty(), "all as fast: none to pick");
+        fs::remove_file(cpufreq.join("policy7").join("related_cpus")).unwrap();
+        assert!(fast_cpus_in(&cpufreq).is_empty(), "what cannot be read picks none");
+        assert!(fast_cpus_in(&cpufreq.join("missing")).is_empty());
     }
 
     #[test]

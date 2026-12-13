@@ -340,6 +340,9 @@ pub struct Connection<L> {
     arrived: Vec<u8>,
     /// The block read last, to tell a package read in order.
     last: Option<u64>,
+    /// Whether the last read followed the one before it, so the blocks
+    /// after it are worth asking for ahead.
+    in_order: bool,
     /// Where the blocks asked for and not read, and the time blocks took to
     /// come in between reads, are counted.
     dropped: Option<crate::fuse::Fetched>,
@@ -361,6 +364,7 @@ impl<L: Link> Connection<L> {
             asked: VecDeque::new(),
             arrived: Vec::new(),
             last: None,
+            in_order: false,
             dropped: None,
             broken: None,
         }
@@ -374,6 +378,7 @@ impl<L: Link> Connection<L> {
     /// Forget the blocks asked for: the stream they were asked on is gone.
     fn forget_asked(&mut self) {
         self.broken = None;
+        self.in_order = false;
         self.asked.clear();
         self.arrived.clear();
         self.last = None;
@@ -611,51 +616,53 @@ impl<L: Link> Connection<L> {
         Ok(())
     }
 
-    /// Take in the block asked for longest ago, all of it, between reads.
-    /// The computer sends a block only once the one before it is taken, so
-    /// a block left waiting on the cable while what reads the package works
-    /// on the last one would make that work and the cable take turns. What
-    /// goes wrong is kept for the next read to say.
+    /// Between reads, while what reads the package works on the last block:
+    /// ask for the blocks after it, where reads come in order, and take in
+    /// the next one, all of it. The computer sends a block only once the one
+    /// before it is taken, and a request goes only once the computer has
+    /// taken the one before; both wait on the cable, which is why they are
+    /// done here and not in a read, which then finds its block waiting and
+    /// does not touch the cable at all. What goes wrong is kept for the next
+    /// read to say.
     pub fn bring_next(&mut self) {
         if self.broken.is_some() {
             return;
         }
-        let Some(&(_, len)) = self.asked.front() else { return };
         let started = std::time::Instant::now();
+        let brought = self.bring();
         if let Some(counts) = &self.dropped {
-            let counts = counts.clone();
-            self.bring(len);
             counts.brought(started.elapsed().as_nanos() as u64);
-        } else {
-            self.bring(len);
+        }
+        if let Err(e) = brought {
+            self.broken = Some(e);
         }
     }
 
-    fn bring(&mut self, len: usize) {
+    fn bring(&mut self) -> Result<(), Error> {
+        if let (true, Some(last)) = (self.in_order, self.last) {
+            self.ask_ahead(last)?;
+        }
+        let Some(&(_, len)) = self.asked.front() else { return Ok(()) };
         while self.arrived.len() < len {
-            let brought = match self.incoming() {
-                Ok(Incoming::Ready) => {
-                    self.mark_writable();
-                    Ok(())
-                }
-                Ok(Incoming::Data(data)) => self.arrive(data),
-                Err(e) => Err(e),
-            };
-            if let Err(e) = brought {
-                self.broken = Some(e);
-                return;
+            match self.incoming()? {
+                Incoming::Ready => self.mark_writable(),
+                Incoming::Data(data) => self.arrive(data)?,
             }
         }
+        Ok(())
     }
 
     /// Read block `index` into `out`, which is as long as the block. Read in
-    /// order, the blocks after it are asked for ahead; a read elsewhere
-    /// takes the blocks asked for that it passes over and drops them.
+    /// order, the blocks after it are asked for ahead by [`bring_next`]; a
+    /// read elsewhere takes the blocks asked for that it passes over and
+    /// drops them.
+    ///
+    /// [`bring_next`]: Connection::bring_next
     pub fn fetch(&mut self, index: u64, out: &mut [u8]) -> Result<(), Error> {
         if let Some(e) = self.broken.take() {
             return Err(e);
         }
-        let in_order = self.last.is_some_and(|last| last + 1 == index);
+        self.in_order = self.last.is_some_and(|last| last + 1 == index);
         self.last = Some(index);
         if self.asked.iter().any(|&(i, _)| i == index) {
             while self.asked.front().is_some_and(|&(i, _)| i != index) {
@@ -666,9 +673,6 @@ impl<L: Link> Connection<L> {
                 self.take_asked(None)?;
             }
             self.ask(index, out.len())?;
-        }
-        if in_order {
-            self.ask_ahead(index)?;
         }
         self.take_asked(Some(out))
     }
@@ -738,6 +742,12 @@ mod tests {
         sent: usize,
         /// The reads the phone made of the cable.
         reads: usize,
+        /// Where set, the computer's OKAY for a request comes only after the
+        /// next block it sends, as it may from the computer's adb, whose
+        /// server answers the phone and forwards what the client sends in
+        /// whatever order they come.
+        okays_late: bool,
+        late: usize,
     }
 
     const REMOTE: u32 = 7;
@@ -818,6 +828,14 @@ mod tests {
                 stops_after: None,
                 sent: 0,
                 reads: 0,
+                okays_late: false,
+                late: 0,
+            }
+        }
+
+        fn say_late_okays(&mut self) {
+            for _ in 0..std::mem::take(&mut self.late) {
+                self.say(Packet::new(OKAY, REMOTE, LOCAL_ID, []));
             }
         }
 
@@ -859,13 +877,20 @@ mod tests {
                 let data = (self.package)(start, len);
                 self.say(Packet::new(WRTE, REMOTE, LOCAL_ID, data));
                 self.sending = true;
+                self.say_late_okays();
             }
         }
 
         fn heard(&mut self, p: Packet) {
             match p.command {
                 WRTE => {
-                    self.say(Packet::new(OKAY, REMOTE, LOCAL_ID, []));
+                    let block_coming = self.sending || !self.queue.is_empty();
+                    let request = p.payload.as_slice() != DONE && p.payload.as_slice() != FAILED;
+                    if self.okays_late && request && block_coming {
+                        self.late += 1;
+                    } else {
+                        self.say(Packet::new(OKAY, REMOTE, LOCAL_ID, []));
+                    }
                     match p.payload.as_slice() {
                         m if m == DONE || m == FAILED => {
                             self.ended = Some((m.try_into().unwrap(), self.queue.len() + usize::from(self.sending) + self.owed.len()));
@@ -892,6 +917,9 @@ mod tests {
             self.reads += 1;
             if self.to_phone.is_empty() {
                 self.pump();
+            }
+            if self.to_phone.is_empty() {
+                self.say_late_okays();
             }
             if self.to_phone.is_empty() {
                 return Err(io::Error::other("the phone waits for what the computer will never send"));
@@ -942,6 +970,7 @@ mod tests {
         let (mut conn, package, offer) = serving(40, true);
         for index in 0..offer.blocks() {
             read(&mut conn, &offer, &package, index);
+            conn.bring_next();
         }
         conn.finish().unwrap();
         let computer = conn.into_link();
@@ -955,6 +984,7 @@ mod tests {
         let (mut conn, package, offer) = serving(40, true);
         for index in 0..5 {
             read(&mut conn, &offer, &package, index);
+            conn.bring_next();
         }
         assert!(conn.asked.len() > 1, "blocks were asked for ahead");
         conn.finish().unwrap();
@@ -967,6 +997,7 @@ mod tests {
         conn.count_dropped(crate::fuse::Fetched::default());
         for index in [0, 1, 2, 30, 3, 4, 39, 38, 5] {
             read(&mut conn, &offer, &package, index);
+            conn.bring_next();
         }
         let dropped = conn.dropped.clone().unwrap();
         let asked = conn.into_link().asked;
@@ -989,29 +1020,30 @@ mod tests {
     }
 
     #[test]
-    fn the_next_block_comes_in_between_reads_so_the_read_finds_it_waiting() {
-        let (mut conn, package, offer) = serving(40, true);
-        let counts = crate::fuse::Fetched::default();
-        conn.count_dropped(counts.clone());
-        for index in 0..offer.blocks() {
-            if index > 1 {
-                assert!(conn.arrived.len() >= offer.block_len(index), "block {index} came in before it was read");
-                let before = conn.link.reads;
-                read(&mut conn, &offer, &package, index);
-                // Asking for the next block ahead may take the computer's
-                // OKAY for the last request, and nothing else.
-                assert!(conn.link.reads - before <= 1, "block {index} read off the cable as it was read");
-            } else {
-                read(&mut conn, &offer, &package, index);
+    fn the_next_block_comes_in_between_reads_so_the_read_does_not_touch_the_cable() {
+        for okays_late in [false, true] {
+            let (mut conn, package, offer) = serving(40, true);
+            conn.link.okays_late = okays_late;
+            let counts = crate::fuse::Fetched::default();
+            conn.count_dropped(counts.clone());
+            for index in 0..offer.blocks() {
+                if index > 1 {
+                    assert!(conn.arrived.len() >= offer.block_len(index), "block {index} came in before it was read");
+                    let before = conn.link.reads;
+                    read(&mut conn, &offer, &package, index);
+                    assert_eq!(conn.link.reads, before, "block {index} waited on the cable as it was read (OKAYs late: {okays_late})");
+                } else {
+                    read(&mut conn, &offer, &package, index);
+                }
+                conn.bring_next();
             }
             conn.bring_next();
+            conn.finish().unwrap();
+            let computer = conn.into_link();
+            assert_eq!(computer.asked, (0..offer.blocks()).collect::<Vec<_>>(), "each block once, in order");
+            assert_eq!(computer.ended, Some((*DONE, 0)));
+            assert_eq!(counts.now().dropped_blocks, 0, "nothing brought in went unread");
         }
-        conn.bring_next();
-        conn.finish().unwrap();
-        let computer = conn.into_link();
-        assert_eq!(computer.asked, (0..offer.blocks()).collect::<Vec<_>>(), "each block once, in order");
-        assert_eq!(computer.ended, Some((*DONE, 0)));
-        assert_eq!(counts.now().dropped_blocks, 0, "nothing brought in went unread");
     }
 
     #[test]
@@ -1036,6 +1068,7 @@ mod tests {
             if seed.is_multiple_of(2) {
                 conn.link.cuts = Some(Lcg(seed * 7));
             }
+            conn.link.okays_late = seed % 3 == 1;
             let blocks = offer.blocks();
             let mut index = 0;
             for _ in 0..1500 {

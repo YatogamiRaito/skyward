@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -46,10 +46,27 @@ pub struct Sample {
     /// How long blocks took to come in between reads, while the package's
     /// reader worked: the cable's time that reads did not wait for.
     pub brought_ms: u64,
+    /// The filesystem's requests so far, and how long it waited for them:
+    /// the time the package's reader spent on what it was given.
+    pub requests: u64,
+    pub idle_ms: u64,
+    /// The threads of the program that installs, where one is watched.
+    pub threads: Vec<Thread>,
     /// What the phone's storage has written since the install began.
     pub disk_written_bytes: u64,
     /// Each CPU cluster's frequency, in kHz, by its policy.
     pub cpu_khz: Vec<(String, u64)>,
+}
+
+/// One thread of the program that installs, at one moment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Thread {
+    pub tid: u32,
+    pub name: String,
+    /// The CPU time it has had so far, in milliseconds.
+    pub cpu_ms: u64,
+    /// The core it ran on last.
+    pub cpu: u32,
 }
 
 /// The whole timeline, as the file holds it.
@@ -83,9 +100,17 @@ pub struct Recorder {
     cpu_boost: Vec<String>,
     stop: Arc<AtomicBool>,
     thread: JoinHandle<Vec<Sample>>,
+    /// The program whose threads are sampled; 0 for none.
+    program: Arc<AtomicU32>,
 }
 
 impl Recorder {
+    /// Sample the threads of process `pid` too, from now on: the program
+    /// that installs, where the work is split between the threads.
+    pub fn watch(&self, pid: u32) {
+        self.program.store(pid, Ordering::Relaxed);
+    }
+
     /// Begin sampling an install of a package of `package_bytes` from
     /// `origin`, whose blocks `fetched` counts; what it counted before, as
     /// the package was looked at, is left out.
@@ -95,6 +120,8 @@ impl Recorder {
         let started_unix_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
+        let program = Arc::new(AtomicU32::new(0));
+        let watched = program.clone();
         let written_before = disk_written_now();
         let thread = thread::Builder::new()
             .name("install-timeline".into())
@@ -105,7 +132,9 @@ impl Recorder {
                     let ended = stopping.load(Ordering::Relaxed);
                     if ended || Instant::now() >= next {
                         let written = disk_written_now().saturating_sub(written_before);
-                        keep(&mut samples, sample(started.elapsed(), fetched.since(before), written, skyward_sys::cpu::frequencies()));
+                        let mut taken = sample(started.elapsed(), fetched.since(before), written, skyward_sys::cpu::frequencies());
+                        taken.threads = threads_of(watched.load(Ordering::Relaxed));
+                        keep(&mut samples, taken);
                         next += EVERY;
                     }
                     if ended {
@@ -115,7 +144,7 @@ impl Recorder {
                 }
             })
             .context("start the install's timeline")?;
-        Ok(Recorder { started, started_unix_ms, origin: origin.to_string(), package_bytes, cpu_boost, stop, thread })
+        Ok(Recorder { started, started_unix_ms, origin: origin.to_string(), package_bytes, cpu_boost, stop, thread, program })
     }
 
     /// Stop sampling as the install comes to `outcome`, and keep the
@@ -159,6 +188,9 @@ fn sample(at: Duration, fetched: FetchedNow, disk_written_bytes: u64, cpu_khz: V
         dropped_blocks: fetched.dropped_blocks,
         dropped_bytes: fetched.dropped_bytes,
         brought_ms: fetched.brought_ms,
+        requests: fetched.requests,
+        idle_ms: fetched.idle_ms,
+        threads: Vec::new(),
         disk_written_bytes,
         cpu_khz,
     }
@@ -195,6 +227,40 @@ fn summary(t: &Timeline) -> String {
         t.dropped_bytes as f64 / 1e6,
         t.disk_written_bytes / 1_000_000
     )
+}
+
+/// The threads of process `pid` now; none for 0, or once it has ended.
+fn threads_of(pid: u32) -> Vec<Thread> {
+    if pid == 0 {
+        return Vec::new();
+    }
+    // The kernel counts CPU time in ticks, 100 a second on Android.
+    let tick_ms = match unsafe { libc::sysconf(libc::_SC_CLK_TCK) } {
+        t if t > 0 => 1000 / t as u64,
+        _ => 10,
+    };
+    let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) else { return Vec::new() };
+    let mut threads: Vec<Thread> = tasks
+        .filter_map(|t| {
+            let t = t.ok()?;
+            let tid = t.file_name().to_str()?.parse().ok()?;
+            thread_from(tid, &fs::read_to_string(t.path().join("stat")).ok()?, tick_ms)
+        })
+        .collect();
+    threads.sort_by_key(|t| t.tid);
+    threads
+}
+
+/// A thread from its line in /proc: its name in brackets, which may hold
+/// anything, then its fields, the user and system time the 14th and 15th,
+/// the core it ran on last the 39th.
+fn thread_from(tid: u32, stat: &str, tick_ms: u64) -> Option<Thread> {
+    let (open, close) = (stat.find('(')?, stat.rfind(')')?);
+    let name = stat.get(open + 1..close)?.to_string();
+    let fields: Vec<&str> = stat.get(close + 1..)?.split_whitespace().collect();
+    // The fields after the name start at the third.
+    let field = |n: usize| -> Option<u64> { fields.get(n - 3)?.parse().ok() };
+    Some(Thread { tid, name, cpu_ms: (field(14)? + field(15)?) * tick_ms, cpu: u32::try_from(field(39)?).ok()? })
 }
 
 /// What the phone's storage has written since it started, in bytes.
@@ -291,7 +357,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let (missing, place) = (root.join("cache/recovery"), root.join("metadata/skyward"));
         fs::create_dir_all(&place).unwrap();
-        let samples = vec![sample(Duration::from_secs(4), FetchedNow { blocks: 2, bytes: 8_000_000, waited_ms: 1500, dropped_blocks: 1, dropped_bytes: 3_000_000, brought_ms: 2500 }, 9_000_000, vec![("policy0".into(), 1_804_800)])];
+        let samples = vec![sample(Duration::from_secs(4), FetchedNow { blocks: 2, bytes: 8_000_000, waited_ms: 1500, dropped_blocks: 1, dropped_bytes: 3_000_000, brought_ms: 2500, requests: 0, idle_ms: 0 }, 9_000_000, vec![("policy0".into(), 1_804_800)])];
         let t = Timeline {
             version: 1,
             started_unix_ms: 1,
@@ -320,6 +386,20 @@ mod tests {
         assert_eq!(summary(&t), "8 MB of the package in 4.0 s (2.00 MB/s), reads waited 1.5 s for it and 2.5 s more of it came in between reads, 3.0 MB brought ahead went unread, the storage wrote 9 MB");
         assert!(keep_file(&[&missing], &json).is_err(), "nowhere to keep it is an error to log");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_thread_is_read_from_its_line_in_proc_whatever_its_name() {
+        let stat = "1234 (update (bin) x) R 1 1234 1234 0 -1 4194560 100 0 0 0 250 30 0 0 20 0 3 0 500 100000 200 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 7 0 0 0 0 0";
+        let t = thread_from(1234, stat, 10).unwrap();
+        assert_eq!(t, Thread { tid: 1234, name: "update (bin) x".into(), cpu_ms: 2800, cpu: 7 });
+        assert!(thread_from(1, "1 (short) R 1 2", 10).is_none(), "a line cut short is left out");
+        assert!(threads_of(0).is_empty());
+        #[cfg(target_os = "linux")]
+        {
+            let me = threads_of(std::process::id());
+            assert!(!me.is_empty(), "this test's own threads");
+        }
     }
 
     #[test]

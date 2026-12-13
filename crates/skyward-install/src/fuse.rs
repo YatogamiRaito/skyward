@@ -199,6 +199,8 @@ struct FetchedCounts {
     dropped_blocks: AtomicU64,
     dropped_bytes: AtomicU64,
     brought_nanos: AtomicU64,
+    requests: AtomicU64,
+    idle_nanos: AtomicU64,
 }
 
 /// What [`Fetched`] holds at one moment.
@@ -214,6 +216,11 @@ pub struct FetchedNow {
     /// How long blocks took to come in between reads, while the reader
     /// worked: time the cable took that reads did not wait for.
     pub brought_ms: u64,
+    /// The requests the kernel made of the filesystem, and how long it
+    /// waited for each next one, all told: the time what reads the package
+    /// spent on what it had been given.
+    pub requests: u64,
+    pub idle_ms: u64,
 }
 
 impl Fetched {
@@ -229,6 +236,12 @@ impl Fetched {
         self.0.dropped_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
     }
 
+    /// Count a request that came after the filesystem waited `nanos` for it.
+    pub fn request(&self, nanos: u64) {
+        self.0.requests.fetch_add(1, Ordering::Relaxed);
+        self.0.idle_nanos.fetch_add(nanos, Ordering::Relaxed);
+    }
+
     /// Count `nanos` spent bringing a block in between reads.
     pub fn brought(&self, nanos: u64) {
         self.0.brought_nanos.fetch_add(nanos, Ordering::Relaxed);
@@ -242,6 +255,8 @@ impl Fetched {
             dropped_blocks: self.0.dropped_blocks.load(Ordering::Relaxed),
             dropped_bytes: self.0.dropped_bytes.load(Ordering::Relaxed),
             brought_ms: self.0.brought_nanos.load(Ordering::Relaxed) / 1_000_000,
+            requests: self.0.requests.load(Ordering::Relaxed),
+            idle_ms: self.0.idle_nanos.load(Ordering::Relaxed) / 1_000_000,
         }
     }
 
@@ -255,6 +270,8 @@ impl Fetched {
             dropped_blocks: now.dropped_blocks - before.dropped_blocks,
             dropped_bytes: now.dropped_bytes - before.dropped_bytes,
             brought_ms: now.brought_ms.saturating_sub(before.brought_ms),
+            requests: now.requests - before.requests,
+            idle_ms: now.idle_ms.saturating_sub(before.idle_ms),
         }
     }
 }
@@ -527,9 +544,14 @@ mod device {
 
     fn serve(dev: &File, server: &mut Server, source: &mut impl Source) -> Result<()> {
         let mut buf = vec![0u8; REQUEST_BUFFER];
+        let counts = server.fetched();
         loop {
+            let waited = std::time::Instant::now();
             let n = match { dev }.read(&mut buf) {
-                Ok(n) => n,
+                Ok(n) => {
+                    counts.request(waited.elapsed().as_nanos() as u64);
+                    n
+                }
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 // The filesystem was unmounted under it.
                 Err(e) if e.raw_os_error() == Some(libc::ENODEV) => return Ok(()),
