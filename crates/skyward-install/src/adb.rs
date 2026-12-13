@@ -379,7 +379,48 @@ enum Incoming {
 /// order it came, so the next blocks are on their way while one is used,
 /// and the time a request takes to go there and back is no longer spent
 /// once for every block: 512 KiB in blocks of 64 KiB.
-const AHEAD: usize = 8;
+pub const AHEAD: usize = 8;
+
+/// What came and went on the cable while a package was served, to see how
+/// the computer's adb packs the blocks.
+#[derive(Default, Clone, Copy)]
+pub struct Wire {
+    /// Data packets that came, and their bytes.
+    pub came: u64,
+    pub came_bytes: u64,
+    /// Of them, under 64 KiB, 64 KiB, up to 128 KiB, up to 512 KiB, more.
+    pub sizes: [u64; 5],
+    /// Packets of requests that went, and the requests in them.
+    pub asks: u64,
+    pub asked: u64,
+}
+
+impl Wire {
+    fn came(&mut self, len: usize) {
+        self.came += 1;
+        self.came_bytes += len as u64;
+        let at = match len {
+            l if l < 65536 => 0,
+            65536 => 1,
+            l if l <= 128 * 1024 => 2,
+            l if l <= 512 * 1024 => 3,
+            _ => 4,
+        };
+        self.sizes[at] += 1;
+    }
+
+    /// In a line, for the kernel log.
+    pub fn summary(&self) -> String {
+        let [small, one, two, eight, more] = self.sizes;
+        format!(
+            "{} data packets, {} KiB on average (under 64 KiB {small}, 64 KiB {one}, to 128 KiB {two}, to 512 KiB {eight}, more {more}); {} requests in {} packets",
+            self.came,
+            self.came_bytes / self.came.max(1) / 1024,
+            self.asked,
+            self.asks,
+        )
+    }
+}
 
 /// A connection to the computer's adb.
 pub struct Connection<L> {
@@ -418,6 +459,11 @@ pub struct Connection<L> {
     /// What went wrong while a block was brought in between reads, for the
     /// next read to say.
     broken: Option<Error>,
+    /// How many blocks are asked for ahead, [`AHEAD`] but for a measurement.
+    ahead: usize,
+    /// Whether the blocks asked for ahead together go in one packet.
+    batch: bool,
+    wire: Wire,
 }
 
 impl<L: Link> Connection<L> {
@@ -439,7 +485,22 @@ impl<L: Link> Connection<L> {
             in_order: false,
             dropped: None,
             broken: None,
+            ahead: AHEAD,
+            batch: false,
+            wire: Wire::default(),
         }
+    }
+
+    /// Ask for `ahead` blocks ahead, in one packet where `batch`, for a
+    /// measurement.
+    pub fn try_asking(&mut self, ahead: usize, batch: bool) {
+        self.ahead = ahead.max(1);
+        self.batch = batch;
+    }
+
+    /// What came and went on the cable so far.
+    pub fn wire(&self) -> Wire {
+        self.wire
     }
 
     /// Count the blocks asked for ahead and then not read into `fetched`.
@@ -619,6 +680,7 @@ impl<L: Link> Connection<L> {
                     // Taken at once: what comes is only ever what was asked.
                     let taken = u32::try_from(p.payload.len()).expect("payloads stay under MAX_PAYLOAD");
                     self.send(&self.okay(stream.remote, taken))?;
+                    self.wire.came(p.payload.len());
                     return Ok(Incoming::Data(p.payload));
                 }
                 OKAY if p.arg1 == LOCAL_ID => {
@@ -707,6 +769,8 @@ impl<L: Link> Connection<L> {
     /// Ask the computer for block `index`, `len` bytes long.
     fn ask(&mut self, index: u64, len: usize) -> Result<(), Error> {
         self.write_stream(format!("{index:08}").as_bytes())?;
+        self.wire.asks += 1;
+        self.wire.asked += 1;
         self.asked.push_back((index, len));
         Ok(())
     }
@@ -745,7 +809,25 @@ impl<L: Link> Connection<L> {
     fn ask_ahead(&mut self, index: u64) -> Result<(), Error> {
         let Some(offer) = self.offer else { return Ok(()) };
         let mut next = self.asked.back().map_or(index + 1, |&(i, _)| i + 1).max(index + 1);
-        while self.asked.len() <= AHEAD && next < offer.blocks() {
+        if self.batch {
+            // The computer reads a request 8 bytes at a time, however many
+            // a packet holds.
+            let mut requests = Vec::new();
+            let mut blocks = Vec::new();
+            while self.asked.len() + blocks.len() <= self.ahead && next < offer.blocks() {
+                requests.extend_from_slice(format!("{next:08}").as_bytes());
+                blocks.push((next, offer.block_len(next)));
+                next += 1;
+            }
+            if !blocks.is_empty() {
+                self.write_stream(&requests)?;
+                self.wire.asks += 1;
+                self.wire.asked += blocks.len() as u64;
+                self.asked.extend(blocks);
+            }
+            return Ok(());
+        }
+        while self.asked.len() <= self.ahead && next < offer.blocks() {
             self.ask(next, offer.block_len(next))?;
             next += 1;
         }
@@ -1114,13 +1196,17 @@ mod tests {
                             self.ended = Some((m.try_into().unwrap(), self.queue.len() + usize::from(self.sending) + self.owed.len()));
                         }
                         asked => {
-                            let index: u64 = std::str::from_utf8(asked).unwrap().parse().unwrap();
-                            let blocks = self.size.div_ceil(self.block as u64);
-                            assert!(index < blocks, "block {index} of {blocks}: the computer gives up");
-                            assert!(self.ended.is_none(), "asked for block {index} after the end");
-                            self.asked.push(index);
-                            self.queue.push_back(index);
-                            self.most_waiting = self.most_waiting.max(self.queue.len());
+                            // Read 8 bytes at a time, as adb's client does.
+                            assert_eq!(asked.len() % 8, 0, "requests of 8 bytes each");
+                            for asked in asked.chunks(8) {
+                                let index: u64 = std::str::from_utf8(asked).unwrap().parse().unwrap();
+                                let blocks = self.size.div_ceil(self.block as u64);
+                                assert!(index < blocks, "block {index} of {blocks}: the computer gives up");
+                                assert!(self.ended.is_none(), "asked for block {index} after the end");
+                                self.asked.push(index);
+                                self.queue.push_back(index);
+                                self.most_waiting = self.most_waiting.max(self.queue.len());
+                            }
                         }
                     }
                 }
@@ -1476,6 +1562,27 @@ mod tests {
             }
             conn.link.okays_late = seed % 3 == 0 && seed % 2 == 1;
             let mut conn = pumped_reads(conn, offer, &package, seed, 1200);
+            conn.finish().unwrap();
+            assert_eq!(conn.into_link().ended, Some((*DONE, 0)), "seed {seed}: nothing owed when serving ended");
+        }
+    }
+
+    #[test]
+    fn requests_asked_together_read_right_in_any_order_however_the_computer_sends_it() {
+        for seed in 1..=8u64 {
+            let (mut conn, package, offer) = serving(97, true);
+            if seed % 2 == 0 {
+                delay(&mut conn);
+            }
+            if seed % 4 >= 2 {
+                conn.link.cuts = Some(Lcg(seed * 3));
+            }
+            conn.link.okays_late = seed % 3 == 0 && seed % 2 == 1;
+            conn.try_asking(if seed <= 4 { 32 } else { 3 }, true);
+            let mut conn = pumped_reads(conn, offer, &package, seed, 1200);
+            let wire = conn.wire();
+            assert!(wire.asks < wire.asked, "seed {seed}: {} requests in {} packets", wire.asked, wire.asks);
+            assert!(wire.came > 0 && wire.sizes.iter().sum::<u64>() == wire.came, "seed {seed}: {}", wire.summary());
             conn.finish().unwrap();
             assert_eq!(conn.into_link().ended, Some((*DONE, 0)), "seed {seed}: nothing owed when serving ended");
         }

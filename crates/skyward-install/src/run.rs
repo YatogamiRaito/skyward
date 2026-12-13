@@ -297,6 +297,13 @@ fn receive(ctx: &mut Context, mut conn: Connection<Endpoints>, offer: Offer, res
             return (outcome, conn);
         }
     };
+    // How the blocks are asked for, tried otherwise for a measurement.
+    let ahead = skyward_sys::off::tried("ahead").and_then(|n| n.parse().ok());
+    let batch = skyward_sys::off::tried("batch").is_some();
+    if ahead.is_some() || batch {
+        conn.try_asking(ahead.unwrap_or(crate::adb::AHEAD), batch);
+        let _ = kmsg(&format!("install: blocks asked for {} ahead{}", ahead.unwrap_or(crate::adb::AHEAD), if batch { ", together" } else { "" }));
+    }
     // The package comes in on a thread of its own, ahead of the reads,
     // unless that is switched off for a measurement.
     let (done, mut conn, served) = if skyward_sys::off::switched_off("pump") {
@@ -312,6 +319,7 @@ fn receive(ctx: &mut Context, mut conn: Connection<Endpoints>, offer: Offer, res
         let _ = kmsg(&format!("install: pump: {}", pumped.summary()));
         (done, pumped.into_connection(), served)
     };
+    let _ = kmsg(&format!("install: cable: {}", conn.wire().summary()));
     let outcome = conclude(done, served, ctx.origin);
     finish(&mut conn, ending(&outcome));
     (outcome, conn)
