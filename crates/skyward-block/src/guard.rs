@@ -12,6 +12,13 @@
 //!   kernel's mark lets through: a discard, which older kernels do not
 //!   check against the mark, and a mark taken off again.
 //!
+//! A whole storage device is marked only where the kernel keeps its mark
+//! to itself. Linux 5.12 and newer, and older kernels that took its block
+//! layer, take a disk marked read-only for every partition on it as well;
+//! there the disk is left unmarked, as the partitions on it that are
+//! written would be refused too, and only Skyward's own writes to it are
+//! refused.
+//!
 //! A partition is told by its device number, not by its name, so it is
 //! held by whatever path reaches it: `/dev/block/sda24` as well as
 //! `/dev/block/by-name/recovery`.
@@ -283,16 +290,81 @@ fn mounted_writable(path: &Path, mounts: &str) -> bool {
 /// `errors=panic` would stop the kernel: Skyward's own writes to it are
 /// still refused.
 pub fn mark(guard: &Guard) -> Vec<String> {
+    mark_in(guard, Path::new(SYS_DEV_BLOCK))
+}
+
+/// Where sysfs keeps each block device, by its numbers.
+const SYS_DEV_BLOCK: &str = "/sys/dev/block";
+
+/// [`mark`], with the block devices' sysfs folders under `sys`. The
+/// partitions go first, then the whole disks: a disk whose mark the kernel
+/// carries to its partitions, which shows as a partition that was writable
+/// reading read-only once the disk is marked, has its mark taken off again.
+fn mark_in(guard: &Guard, sys: &Path) -> Vec<String> {
     let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
     let mut told = Vec::new();
-    for (name, path) in &guard.partitions {
+    let (disks, partitions): (Vec<_>, Vec<_>) =
+        guard.partitions.iter().partition(|(_, path)| sysfs_of(path, sys).is_some_and(|dir| !partitions_of(&dir).is_empty()));
+    for (name, path) in partitions {
         if mounted_writable(path, &mounts) {
             told.push(format!("{name}: mounted writable, left unmarked"));
         } else if let Err(e) = crate::set_read_only(path, true) {
             told.push(format!("{name}: {e:#}"));
         }
     }
+    for (name, path) in disks {
+        let parts = sysfs_of(path, sys).map(|dir| partitions_of(&dir)).unwrap_or_default();
+        let before: Vec<PathBuf> = parts.iter().filter(|p| reads_read_only(p)).cloned().collect();
+        if let Err(e) = crate::set_read_only(path, true) {
+            told.push(format!("{name}: {e:#}"));
+            continue;
+        }
+        let carried = newly_read_only(&parts, &before);
+        if let Some(first) = carried.first() {
+            let undone = crate::set_read_only(path, false).err().map_or(String::new(), |e| format!(", and taking it off failed: {e:#}"));
+            told.push(format!(
+                "{name}: the kernel takes a disk marked read-only for all its partitions ({} written ones, {} among them), so it is left unmarked{undone}; Skyward's own writes to it are still refused",
+                carried.len(),
+                first.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+            ));
+        }
+    }
     told
+}
+
+/// The sysfs folder of the block device `path` reaches, under `sys` by its
+/// numbers; none for anything else.
+fn sysfs_of(path: &Path, sys: &Path) -> Option<PathBuf> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.file_type().is_block_device() {
+        return None;
+    }
+    let dev = meta.rdev();
+    let (major, minor) = (((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff), (dev & 0xff) | ((dev >> 12) & !0xff));
+    Some(sys.join(format!("{major}:{minor}")))
+}
+
+/// The sysfs folders of the partitions of the whole disk at `dir`; none
+/// where it is a partition itself.
+fn partitions_of(dir: &Path) -> Vec<PathBuf> {
+    if dir.join("partition").exists() {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    let mut parts: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.join("partition").is_file()).collect();
+    parts.sort();
+    parts
+}
+
+/// Whether the device at sysfs folder `dir` reads read-only.
+fn reads_read_only(dir: &Path) -> bool {
+    fs::read_to_string(dir.join("ro")).is_ok_and(|ro| ro.trim() == "1")
+}
+
+/// The partitions among `parts` that read read-only now and did not
+/// `before`.
+fn newly_read_only(parts: &[PathBuf], before: &[PathBuf]) -> Vec<PathBuf> {
+    parts.iter().filter(|p| !before.contains(p) && reads_read_only(p)).cloned().collect()
 }
 
 #[cfg(test)]
@@ -458,6 +530,31 @@ mod tests {
         let guard = Guard::allowing(&tmp.path().join("no by-name here"), &names(&["efs"]), &names(&["boot"]));
         assert_eq!(guard.problems().len(), 1, "{:?}", guard.problems());
         assert!(!guard.read_only());
+    }
+
+    #[test]
+    fn a_disk_whose_mark_reaches_its_partitions_is_told_by_one_written_turning_read_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let disk = tmp.path().join("8:0");
+        let part = |name: &str, ro: &str| {
+            let dir = disk.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("partition"), "1\n").unwrap();
+            fs::write(dir.join("ro"), format!("{ro}\n")).unwrap();
+        };
+        fs::create_dir_all(disk.join("queue")).unwrap();
+        part("sda9", "1");
+        part("sda32", "0");
+        part("sda29", "0");
+        let parts = partitions_of(&disk);
+        assert_eq!(parts.len(), 3, "the partitions, not the disk's other folders");
+        assert!(partitions_of(&disk.join("sda9")).is_empty(), "a partition has none of its own");
+        let before: Vec<PathBuf> = parts.iter().filter(|p| reads_read_only(p)).cloned().collect();
+        assert!(newly_read_only(&parts, &before).is_empty(), "a kernel that keeps the mark to the disk");
+        fs::write(disk.join("sda32/ro"), "1\n").unwrap();
+        fs::write(disk.join("sda29/ro"), "1\n").unwrap();
+        let carried = newly_read_only(&parts, &before);
+        assert_eq!(carried, [disk.join("sda29"), disk.join("sda32")], "cache and super, as Linux 5.12's bdev_read_only has it; efs was held already");
     }
 
     #[test]
