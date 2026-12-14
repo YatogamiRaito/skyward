@@ -590,6 +590,8 @@ no_second_system = "未安裝第二系統"
 kernel_failed = "新核心未能啟動"
 kernel_unconfirmed = "核心更新尚未確認"
 kernel_restore = "點按以還原更新前的核心"
+install_unfinished = "上次安裝未完成"
+install_again = "啟動系統前請重新安裝同一個套件"
 
 [skyward_update]
 updating = "正在更新"

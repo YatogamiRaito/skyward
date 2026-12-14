@@ -605,6 +605,8 @@ no_second_system = "Brak drugiego systemu"
 kernel_failed = "Nowe jądro się nie uruchomiło"
 kernel_unconfirmed = "Aktualizacja jądra jeszcze niepotwierdzona"
 kernel_restore = "Dotknij, aby przywrócić poprzednie jądro"
+install_unfinished = "Ostatnia instalacja nie została ukończona"
+install_again = "Zainstaluj ten sam pakiet ponownie przed uruchomieniem systemu"
 
 [skyward_update]
 updating = "Aktualizowanie"

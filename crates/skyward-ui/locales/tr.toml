@@ -595,6 +595,8 @@ no_second_system = "İkinci sistem yok"
 kernel_failed = "Yeni çekirdek açılmadı"
 kernel_unconfirmed = "Çekirdek güncellemesi henüz onaylanmadı"
 kernel_restore = "Önceki çekirdeği geri koymak için dokunun"
+install_unfinished = "Son kurulum tamamlanmadı"
+install_again = "Sistemi başlatmadan önce aynı paketi yeniden kurun"
 
 [skyward_update]
 updating = "Güncelleniyor"

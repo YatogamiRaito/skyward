@@ -600,6 +600,8 @@ no_second_system = "Aucun second système"
 kernel_failed = "Le nouveau noyau n'a pas démarré"
 kernel_unconfirmed = "Mise à jour du noyau pas encore confirmée"
 kernel_restore = "Touchez pour remettre le noyau précédent"
+install_unfinished = "La dernière installation n'est pas terminée"
+install_again = "Réinstallez le même paquet avant de démarrer le système"
 
 [skyward_update]
 updating = "Mise à jour en cours"

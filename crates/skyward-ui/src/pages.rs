@@ -246,6 +246,17 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
         rows.push(Row::new(title).icon(RED, Icon::Battery).subtitle(note).trail(Trail::None));
         opens.push(None);
     }
+    // An install cut off before it ended, on a phone with one copy of each
+    // partition: first, as the system may not start.
+    if cx.state.install_unfinished {
+        rows.push(
+            Row::new(l.pick(texts::home::INSTALL_UNFINISHED))
+                .icon(RED, Icon::Install)
+                .subtitle(l.pick(texts::home::INSTALL_AGAIN))
+                .trail(Trail::Arrow),
+        );
+        opens.push(Some(Action::Open(Screen::Install)));
+    }
     // A kernel update that can be taken back: the new kernel did not
     // start, or has not been confirmed yet.
     if let Some(way) = &cx.state.kernel_way_back {

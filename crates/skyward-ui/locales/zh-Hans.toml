@@ -590,6 +590,8 @@ no_second_system = "未安装第二系统"
 kernel_failed = "新内核未能启动"
 kernel_unconfirmed = "内核更新尚未确认"
 kernel_restore = "点按以恢复更新前的内核"
+install_unfinished = "上次安装未完成"
+install_again = "启动系统前请重新安装同一个软件包"
 
 [skyward_update]
 updating = "正在更新"

@@ -595,6 +595,8 @@ no_second_system = "Chưa có hệ thống thứ hai"
 kernel_failed = "Kernel mới không khởi động được"
 kernel_unconfirmed = "Bản cập nhật kernel chưa được xác nhận"
 kernel_restore = "Chạm để khôi phục kernel trước khi cập nhật"
+install_unfinished = "Lần cài đặt gần nhất chưa hoàn tất"
+install_again = "Hãy cài lại cùng gói đó trước khi khởi động hệ thống"
 
 [skyward_update]
 updating = "Đang cập nhật"

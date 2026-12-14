@@ -197,12 +197,7 @@ fn normal_max_of_panel(max: u32) -> Result<u32> {
 fn kernel_way_back() -> Option<skyward_ui::app::KernelWayBack> {
     use crate::kupdate;
     let found = (|| -> Result<Option<skyward_ui::app::KernelWayBack>> {
-        let cache = Path::new("/cache");
-        if !mount::is_mount_point(cache)? {
-            let Some(entry) = wipe::cache()? else { return Ok(None) };
-            fs::create_dir_all(cache).with_context(|| format!("make {}", cache.display()))?;
-            mount::mount_ro(Path::new(&fstab::device(&entry)?), cache)?;
-        }
+        let Some(cache) = cache_mounted()? else { return Ok(None) };
         let boot = sha256_of(&Path::new(skyward_block::BY_NAME).join("boot"))?;
         let Some(way) = kupdate::way_back(cache, &boot, sha256_of)? else { return Ok(None) };
         let panicked = kupdate::last_start_panicked(&fs::read("/proc/last_kmsg").unwrap_or_default());
@@ -218,6 +213,39 @@ fn kernel_way_back() -> Option<skyward_ui::app::KernelWayBack> {
         let _ = skyward_sys::kmsg(&format!("whether a kernel update can be taken back is not known: {e:#}"));
         None
     })
+}
+
+/// The cache partition at /cache, mounted read-only where it is not mounted
+/// yet; none where the phone's table names none.
+fn cache_mounted() -> Result<Option<&'static Path>> {
+    let cache = Path::new("/cache");
+    if !mount::is_mount_point(cache)? {
+        let Some(entry) = wipe::cache()? else { return Ok(None) };
+        fs::create_dir_all(cache).with_context(|| format!("make {}", cache.display()))?;
+        mount::mount_ro(Path::new(&fstab::device(&entry)?), cache)?;
+    }
+    Ok(Some(cache))
+}
+
+/// Whether the last install on a phone without A/B slots was cut off
+/// before it ended, by the mark it leaves in the cache partition; see
+/// [`skyward_install::unfinished`]. A reason it cannot be told goes to the
+/// kernel log.
+fn install_unfinished() -> bool {
+    match cache_mounted() {
+        Ok(Some(cache)) => match skyward_install::unfinished::found(cache) {
+            Some(mark) => {
+                let _ = skyward_sys::kmsg(&format!("the last install did not finish: {}", mark.trim().replace('\n', ", ")));
+                true
+            }
+            None => false,
+        },
+        Ok(None) => false,
+        Err(e) => {
+            let _ = skyward_sys::kmsg(&format!("whether the last install finished is not known: {e:#}"));
+            false
+        }
+    }
 }
 
 /// The SHA-256 of what the file or partition at `path` holds, in hex.
@@ -1432,6 +1460,7 @@ impl<'a> Pages<'a> {
         // And, on a phone without slots, of a kernel update to take back.
         if !cfg.device.ab {
             app.set_kernel_way_back(kernel_way_back());
+            app.set_install_unfinished(install_unfinished());
         }
         app.set_asked(asked(&request));
         let screen = Canvas::new(w, h);
@@ -2027,6 +2056,7 @@ impl Pages<'_> {
             // A kernel put back, or another written, changes what can be taken back.
             if finished && !self.cfg.device.ab {
                 self.app.set_kernel_way_back(kernel_way_back());
+                self.app.set_install_unfinished(install_unfinished());
             }
             match &ev {
                 // Rescue's own erasing tells rescue how it went once it

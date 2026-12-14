@@ -590,6 +590,8 @@ no_second_system = "Tidak ada sistem kedua"
 kernel_failed = "Kernel baru tidak berhasil dimulai"
 kernel_unconfirmed = "Pembaruan kernel belum dikonfirmasi"
 kernel_restore = "Ketuk untuk mengembalikan kernel sebelumnya"
+install_unfinished = "Instalasi terakhir tidak selesai"
+install_again = "Pasang paket yang sama lagi sebelum memulai sistem"
 
 [skyward_update]
 updating = "Mengupdate"

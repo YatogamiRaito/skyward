@@ -600,6 +600,8 @@ no_second_system = "Nessun secondo sistema"
 kernel_failed = "Il nuovo kernel non si è avviato"
 kernel_unconfirmed = "Aggiornamento del kernel non ancora confermato"
 kernel_restore = "Tocca per ripristinare il kernel precedente"
+install_unfinished = "L'ultima installazione non è terminata"
+install_again = "Reinstalla lo stesso pacchetto prima di avviare il sistema"
 
 [skyward_update]
 updating = "Aggiornamento in corso"

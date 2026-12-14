@@ -18,6 +18,7 @@ pub mod pump;
 pub mod script;
 pub mod signature;
 pub mod timeline;
+pub mod unfinished;
 #[cfg(test)]
 mod testzip;
 pub mod upgrade;

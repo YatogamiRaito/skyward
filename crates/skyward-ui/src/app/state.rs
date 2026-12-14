@@ -119,6 +119,9 @@ pub struct State {
     /// A kernel update the recovery can take back, which the home page
     /// offers; none where the runtime found none.
     pub kernel_way_back: Option<KernelWayBack>,
+    /// The last install on a phone without A/B slots was cut off before it
+    /// ended: the home page says to install the package again.
+    pub install_unfinished: bool,
     /// Where the data partition stands, and what is typed at the screen
     /// lock its users' own files wait on.
     pub data: Data,
@@ -273,6 +276,7 @@ impl Default for State {
             systems_work: None,
             system_notice: None,
             kernel_way_back: None,
+            install_unfinished: false,
             data: Data::Closed,
             code: String::new(),
             search: String::new(),

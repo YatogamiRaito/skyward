@@ -1192,6 +1192,18 @@ fn run_script(ctx: &mut Context, size: u64) -> Result<Done> {
     if slot.is_none() {
         skyward_block::guard::writes_allowed("installing")?;
         cache_writable().context("mount the cache partition writable for the script")?;
+        // One copy of each partition: a script cut off leaves them half
+        // written, which the recovery tells at its next start by this mark.
+        // A mark that cannot be made does not stop the install.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let what = match ctx.origin {
+            Origin::Computer => "sideload",
+            Origin::File => "file",
+            Origin::Asked { .. } => "asked by the system",
+        };
+        if let Err(e) = crate::unfinished::begin(Path::new(CACHE_POINT), what, size, now) {
+            let _ = kmsg(&format!("install: the mark of an install under way was not made: {e:#}"));
+        }
     }
     detach_once(ctx)?;
     // While an update is in flight, the slot's partitions in super are its
@@ -1217,6 +1229,14 @@ fn run_script(ctx: &mut Context, size: u64) -> Result<Done> {
     // installs to the other slot switches to.
     if let Some(kept) = &kept {
         reflash(ctx, kept, skyward_vab::boot::next_slot().context("ask which slot starts next"));
+    }
+    // Only a script that ended well takes the mark away: one that failed
+    // may have written part of what it writes.
+    if slot.is_none()
+        && matches!(ran, Ok((0, _)))
+        && let Err(e) = crate::unfinished::end(Path::new(CACHE_POINT))
+    {
+        let _ = kmsg(&format!("install: the mark of an install under way was not taken away: {e:#}"));
     }
     let (code, wipe_cache) = ran?;
     Ok(Done::Script { code, wipe_cache })

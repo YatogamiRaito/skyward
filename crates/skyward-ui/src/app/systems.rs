@@ -43,6 +43,12 @@ impl App {
         self.refresh();
     }
 
+    /// Whether the last install was cut off before it ended.
+    pub fn set_install_unfinished(&mut self, unfinished: bool) {
+        self.state.install_unfinished = unfinished;
+        self.refresh();
+    }
+
     pub fn set_boot_slots(&mut self, slots: Result<BootSlots, String>) {
         self.state.boot_slots = Some(slots);
         self.refresh();
