@@ -442,6 +442,11 @@ pub struct Display {
     /// device tree does not say it the way Xiaomi's panels do.
     #[serde(default)]
     pub backlight_normal_max: Option<u32>,
+    /// Where the brightness slider starts, as a share of the normal
+    /// maximum, until the brightness is set and kept: for a panel the
+    /// interface's own start leaves too dim to read.
+    #[serde(default)]
+    pub start_brightness: Option<f32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -675,6 +680,9 @@ impl DeviceConfig {
         for name in &cfg.backup.efs {
             ensure!(!name.is_empty() && !name.contains('/'), "[backup] efs: {name} is not a partition's name");
         }
+        if let Some(start) = cfg.display.start_brightness {
+            ensure!((0.02..=1.0).contains(&start), "[display] start_brightness: {start} is not a share of the normal maximum from 0.02 to 1");
+        }
         if let Some(firmware) = &cfg.firmware {
             let name = &firmware.partition;
             ensure!(!name.is_empty() && !name.contains('/'), "[firmware] partition: {name} is not a partition's name");
@@ -789,6 +797,18 @@ impl DeviceConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_starting_brightness_is_a_share_of_the_normal_maximum() {
+        let cfg = DeviceConfig::parse(include_str!("../../../devices/r8q.toml")).unwrap();
+        assert_eq!(cfg.display.start_brightness, Some(0.5), "the S20 FE starts where OrangeFox does, raw 128 of 255");
+        let r8q = include_str!("../../../devices/r8q.toml");
+        for bad in ["0", "1.5", "-0.2"] {
+            let text = r8q.replace("start_brightness = 0.5", &format!("start_brightness = {bad}"));
+            assert!(DeviceConfig::parse(&text).is_err(), "{bad} is refused");
+        }
+    }
+
 
     #[test]
     fn the_commands_sit_beside_the_recovery_service_binary() {

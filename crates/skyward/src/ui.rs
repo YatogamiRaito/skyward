@@ -1436,6 +1436,11 @@ impl<'a> Pages<'a> {
         // The pages speak only the languages the interface typeface draws.
         app.speak_only(Lang::drawn_by(|ch| fonts.body.has(ch)));
         app.state.download_mode = cfg.device.download_mode;
+        // The device's own starting brightness, which a brightness kept
+        // from an earlier start then takes the place of.
+        if let Some(start) = cfg.display.start_brightness.filter(|b| (0.02..=1.0).contains(b)) {
+            app.state.brightness = start;
+        }
         app.take_settings(kept.settings(), named);
         let keeper = Keeper::new(&kept);
         skyward_sys::kmsg(&format!(
