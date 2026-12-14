@@ -1176,7 +1176,14 @@ fn guard_text(config: &Path) -> Result<String> {
     use skyward_block::guard::Guard;
     use std::fmt::Write;
     let p = DeviceConfig::load(config)?.partitions;
-    let guard = Guard::allowing(Path::new(skyward_block::BY_NAME), &p.protected, &p.writable);
+    // An image packed read-only holds as read-only mode does, whatever the
+    // configuration lists, as the recovery service's own guard does.
+    let by_name = Path::new(skyward_block::BY_NAME);
+    let guard = if Path::new("/").join(skyward_config::ramdisk::READ_ONLY).exists() {
+        Guard::read_only_mode(by_name)
+    } else {
+        Guard::allowing(by_name, &p.protected, &p.writable)
+    };
     let mut out = String::new();
     writeln!(out, "read-only mode: {}", guard.read_only())?;
     for (name, path) in guard.partitions() {
