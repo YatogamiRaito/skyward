@@ -95,6 +95,17 @@ enum Cmd {
     Reboot { target: String },
     /// Print the bootloader control block in misc.
     Bcb,
+    /// Print a report for someone testing the recovery on their phone:
+    /// what the About page shows, the model as the bootloader names it,
+    /// what the partition guard holds, and the recovery's and the kernel's
+    /// logs, with what names the phone or its owner (serial numbers, IMEIs,
+    /// MAC addresses, network names) taken out. Reads only.
+    #[cfg(target_os = "android")]
+    Report {
+        /// Device configuration; the recovery's own where none is given.
+        #[arg(long, default_value = "/skyward/device.toml")]
+        config: PathBuf,
+    },
     /// Print what the partition guard holds: the partitions a device's
     /// configuration protects as found on this phone, or in read-only mode
     /// every one, and the names it finds no partition of. Marks nothing.
@@ -301,6 +312,11 @@ fn main() -> Result<()> {
             }
             println!("missing: {:?}", guard.missing());
             println!("problems: {:?}", guard.problems());
+            Ok(())
+        }
+        #[cfg(target_os = "android")]
+        Cmd::Report { config } => {
+            print!("{}", redact::redact(&report(&config)));
             Ok(())
         }
         Cmd::Bcb => {
@@ -1103,37 +1119,115 @@ fn prepare(cfg: &DeviceConfig, slot: skyward_vab::Slot) -> Result<Vec<skyward_co
     }
 }
 
+/// A tester's report, before what names the phone or its owner is taken
+/// out: each part that cannot be read says why in its place, so one
+/// failure leaves the rest.
+#[cfg(target_os = "android")]
+fn report(config: &Path) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let section = |out: &mut String, title: &str, body: Result<String>| {
+        let _ = writeln!(out, "===== {title}");
+        match body {
+            Ok(text) => out.push_str(&text),
+            Err(e) => {
+                let _ = writeln!(out, "(could not be read: {e:#})");
+            }
+        }
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+    };
+    let props = ["ro.boot.bootloader", "ro.boot.em.model", "ro.product.vendor.model", "ro.boot.hardware", "ro.boot.verifiedbootstate", "ro.boot.flash.locked", "ro.build.version.incremental"];
+    let mut said = String::new();
+    for name in props {
+        let _ = writeln!(said, "{name} = {}", skyward_sys::prop(name).unwrap_or_default());
+    }
+    section(&mut out, "properties", Ok(said));
+    // Of the bootloader's command line only what tells the board and how
+    // it booted: the line carries serial numbers as well.
+    const BOOT_KEYS: [&str; 6] = ["androidboot.dtbo_idx", "androidboot.revision", "androidboot.hardware", "androidboot.bootloader", "androidboot.em.model", "androidboot.verifiedbootstate"];
+    section(&mut out, "boot command line", std::fs::read_to_string("/proc/cmdline").context("read /proc/cmdline").map(|line| {
+        line.split_whitespace().filter(|w| BOOT_KEYS.iter().any(|k| w.split('=').next() == Some(*k))).map(|w| format!("{w}
+")).collect()
+    }));
+    section(&mut out, "filesystems", std::fs::read_to_string("/proc/filesystems").context("read /proc/filesystems"));
+    section(&mut out, "partitions by name", skyward_block::list_by_name(skyward_block::BY_NAME).map(|parts| {
+        let mut names: Vec<String> = parts.into_iter().map(|p| format!("{} -> {}", p.name, p.path.display())).collect();
+        names.sort();
+        names.join("
+")
+    }));
+    section(&mut out, "about", config.to_str().context("the configuration's path is not UTF-8").and_then(info_text));
+    section(&mut out, "guard", guard_text(config));
+    section(&mut out, "recovery.log", std::fs::read(skyward_sys::LOG).map(|b| String::from_utf8_lossy(&b).into_owned()).with_context(|| format!("read {}", skyward_sys::LOG)));
+    for path in [skyward_install::ENGINE_LOG, skyward_install::SCRIPT_LOG] {
+        if Path::new(path).exists() {
+            section(&mut out, path, std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).with_context(|| format!("read {path}")));
+        }
+    }
+    section(&mut out, "kernel log", skyward_sys::kernel_log());
+    out
+}
+
+/// What the partition guard of a device's configuration holds on this
+/// phone, as `skyward guard` prints it.
+#[cfg(target_os = "android")]
+fn guard_text(config: &Path) -> Result<String> {
+    use skyward_block::guard::Guard;
+    use std::fmt::Write;
+    let p = DeviceConfig::load(config)?.partitions;
+    let guard = Guard::allowing(Path::new(skyward_block::BY_NAME), &p.protected, &p.writable);
+    let mut out = String::new();
+    writeln!(out, "read-only mode: {}", guard.read_only())?;
+    for (name, path) in guard.partitions() {
+        let marked = skyward_block::read_only(path).map_or_else(|e| format!("{e:#}"), |ro| if ro { "marked read-only".into() } else { "writable".into() });
+        writeln!(out, "held {name:<16} {marked}")?;
+    }
+    writeln!(out, "missing: {:?}", guard.missing())?;
+    writeln!(out, "problems: {:?}", guard.problems())?;
+    Ok(out)
+}
+
 fn info(config: &str) -> Result<()> {
+    print!("{}", info_text(config)?);
+    Ok(())
+}
+
+/// What `skyward info` prints.
+fn info_text(config: &str) -> Result<String> {
+    use std::fmt::Write;
+    let mut out = String::new();
     let cfg = DeviceConfig::load(config)?;
     let i = skyward_info::collect(&cfg)?;
-    println!("model         = {} ({})", i.model, i.codename);
-    println!("soc           = {:?}", i.soc);
-    println!("cpu           = {} cores, max {:?} kHz", i.cpu.cores, i.cpu.max_khz);
-    println!("ram           = {} KiB", i.ram_kib);
-    println!("panel         = {:?}", i.panel);
-    println!("screen        = {:?} in", i.screen);
-    println!("os_version    = {:?}", i.os_version);
-    println!("android       = {:?}", i.android);
-    println!("patch         = {:?}", i.security_patch);
-    println!("kernel        = {}", i.kernel);
-    println!("storage       = {} bytes, free {:?}", i.storage.total, i.storage.free);
-    println!("battery       = {:?}", i.battery);
-    println!("boot          = {:?}", i.boot);
-    println!("recovery      = {}", skyward_info::VERSION);
+    writeln!(out, "model         = {} ({})", i.model, i.codename)?;
+    writeln!(out, "soc           = {:?}", i.soc)?;
+    writeln!(out, "cpu           = {} cores, max {:?} kHz", i.cpu.cores, i.cpu.max_khz)?;
+    writeln!(out, "ram           = {} KiB", i.ram_kib)?;
+    writeln!(out, "panel         = {:?}", i.panel)?;
+    writeln!(out, "screen        = {:?} in", i.screen)?;
+    writeln!(out, "os_version    = {:?}", i.os_version)?;
+    writeln!(out, "android       = {:?}", i.android)?;
+    writeln!(out, "patch         = {:?}", i.security_patch)?;
+    writeln!(out, "kernel        = {}", i.kernel)?;
+    writeln!(out, "storage       = {} bytes, free {:?}", i.storage.total, i.storage.free)?;
+    writeln!(out, "battery       = {:?}", i.battery)?;
+    writeln!(out, "boot          = {:?}", i.boot)?;
+    writeln!(out, "recovery      = {}", skyward_info::VERSION)?;
     match i.slot {
-        Some(s) => println!("current_slot  = {}", s.suffix()),
-        None => println!("current_slot  = (not A/B)"),
+        Some(s) => writeln!(out, "current_slot  = {}", s.suffix())?,
+        None => writeln!(out, "current_slot  = (not A/B)")?,
     }
     let snap = i.snapshot;
-    println!("snapshot      = {snap:?}");
+    writeln!(out, "snapshot      = {snap:?}")?;
     match snap {
         SnapshotState::None => {}
-        SnapshotState::Unknown => println!("  -> /metadata is not mounted; dynamic-partition writes stay refused"),
-        _ => println!("  -> dynamic-partition writes are refused while a snapshot is outstanding"),
+        SnapshotState::Unknown => writeln!(out, "  -> /metadata is not mounted; dynamic-partition writes stay refused")?,
+        _ => writeln!(out, "  -> dynamic-partition writes are refused while a snapshot is outstanding")?,
     }
     let parts = skyward_block::list_by_name(skyward_block::BY_NAME)?;
-    println!("partitions    = {} under {}", parts.len(), skyward_block::BY_NAME);
-    Ok(())
+    writeln!(out, "partitions    = {} under {}", parts.len(), skyward_block::BY_NAME)?;
+    Ok(out)
 }
 
 fn identify(path: &Path) -> Result<()> {
