@@ -290,7 +290,8 @@ fn main() -> Result<()> {
             let guard = if read_only {
                 Guard::read_only_mode(dir)
             } else {
-                Guard::new(dir, &DeviceConfig::load(&config)?.partitions.protected)
+                let p = DeviceConfig::load(&config)?.partitions;
+                Guard::allowing(dir, &p.protected, &p.writable)
             };
             println!("read-only mode: {}", guard.read_only());
             for (name, path) in guard.partitions() {

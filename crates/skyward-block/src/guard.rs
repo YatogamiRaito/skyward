@@ -25,6 +25,10 @@
 //! clears there what the system asked of it, or the phone would start into
 //! the recovery again and again.
 //!
+//! A configuration may name instead what the recovery writes (`writable`):
+//! every other partition the phone has is then held as well, so one that
+//! no list thought of, such as a newer firmware's, is held too.
+//!
 //! A device whose configuration names none, and an image packed without
 //! the mark, are held against nothing.
 
@@ -90,6 +94,39 @@ impl Guard {
                 }
                 None => guard.missing.push(name.clone()),
             }
+        }
+        guard
+    }
+
+    /// The guard over `protected`, as [`Guard::new`] makes it, and, where
+    /// `writable` names any, over every other partition `dir` holds that it
+    /// does not name: a list of what may be written holds what nobody
+    /// thought of, such as a partition a newer firmware brings. Where `dir`
+    /// cannot be listed only `protected` is held, and that is told by
+    /// [`Guard::problems`].
+    pub fn allowing(dir: &Path, protected: &[String], writable: &[String]) -> Guard {
+        let mut guard = Guard::new(dir, protected);
+        if writable.is_empty() {
+            return guard;
+        }
+        match fs::read_dir(dir) {
+            Ok(entries) => {
+                let mut names: Vec<String> = entries.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+                names.sort();
+                for name in names {
+                    if writable.contains(&name) {
+                        continue;
+                    }
+                    let path = dir.join(&name);
+                    if let Some(k) = key(&path)
+                        && !guard.held.contains_key(&k)
+                    {
+                        guard.held.insert(k, name.clone());
+                        guard.partitions.push((name, path));
+                    }
+                }
+            }
+            Err(e) => guard.problems.push(format!("list {}: {e}; only the partitions named protected are held", dir.display())),
         }
         guard
     }
@@ -192,7 +229,7 @@ pub fn from_ramdisk(root: &Path, dir: &Path) -> Guard {
         return Guard::default();
     }
     match skyward_config::DeviceConfig::load(&config) {
-        Ok(cfg) => Guard::new(dir, &cfg.partitions.protected),
+        Ok(cfg) => Guard::allowing(dir, &cfg.partitions.protected, &cfg.partitions.writable),
         Err(e) => {
             let mut guard = Guard::read_only_mode(dir);
             guard.problems.insert(0, format!("{e:#}; held as in read-only mode"));
@@ -379,6 +416,48 @@ mod tests {
         let guard = Guard::new(&dir, held);
         assert!(guard.missing().is_empty());
         assert!(guard.check(&dir.join("efs")).is_err() && guard.check(&dir.join("boot")).is_ok());
+        // It names what may be written, so that the partitions of its PIT
+        // that no list names (the secure processor's firmware, Samsung's
+        // own data) are held too.
+        let mut writable = cfg.partitions.writable.clone();
+        writable.sort();
+        assert_eq!(writable, ["boot", "cache", "dtbo", "metadata", "misc", "prism", "recovery", "super", "userdata", "vbmeta"]);
+        let unlisted = ["spu", "bota", "dpo", "vk", "hdm", "btd", "toolsfv", "debug", "dqmdbg", "logfs", "optics", "omr", "persistent", "up_param"];
+        let names: Vec<&str> = held.iter().map(String::as_str).chain(writable.iter().map(String::as_str)).chain(unlisted).collect();
+        let (_tmp, dir) = by_name(&names);
+        let guard = Guard::allowing(&dir, held, &cfg.partitions.writable);
+        assert!(guard.missing().is_empty() && guard.problems().is_empty());
+        for name in unlisted.iter().chain(["efs", "xbl"].iter()) {
+            assert!(guard.check(&dir.join(name)).is_err(), "{name} is held");
+        }
+        for name in &writable {
+            guard.check(&dir.join(name)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_list_of_what_may_be_written_holds_everything_else() {
+        let (tmp, dir) = by_name(&["boot", "super", "misc", "efs", "spu", "newfirmware"]);
+        let guard = Guard::allowing(&dir, &names(&["efs", "xbl"]), &names(&["boot", "super", "misc", "recovery"]));
+        assert_eq!(guard.missing(), ["xbl"], "a protected name the phone has not is told, a writable one is not");
+        for name in ["efs", "spu", "newfirmware"] {
+            assert!(guard.check(&dir.join(name)).is_err(), "{name} is held");
+        }
+        assert!(guard.check(&tmp.path().join("disks/sda4")).is_err(), "spu by the path its link reaches");
+        for name in ["boot", "super", "misc"] {
+            guard.check(&dir.join(name)).unwrap();
+        }
+        let held: Vec<&str> = guard.partitions().iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(held, ["efs", "newfirmware", "spu"], "each once, efs from the protected list first");
+        assert!(Guard::allowing(&dir, &names(&["efs"]), &[]).check(&dir.join("spu")).is_ok(), "no list: only the protected are held");
+    }
+
+    #[test]
+    fn a_list_of_what_may_be_written_falls_back_to_the_protected_where_nothing_can_be_listed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let guard = Guard::allowing(&tmp.path().join("no by-name here"), &names(&["efs"]), &names(&["boot"]));
+        assert_eq!(guard.problems().len(), 1, "{:?}", guard.problems());
+        assert!(!guard.read_only());
     }
 
     #[test]

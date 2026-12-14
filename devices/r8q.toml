@@ -75,6 +75,14 @@ protected = [
     # Samsung's own verified boot data, which no ROM or kernel zip of this phone writes.
     "vbmeta_samsung",
 ]
+# The only partitions the recovery writes. Every other one /dev/block/by-name holds is held as the
+# protected ones are, so the partitions of the PIT (R8Q_EUR_OPEN, the same 84 entries on the SM-G780G and
+# the SM-G781B) that no list above names are held too: spu (the secure processor's firmware), bota, dpo,
+# vk, hdm, btd, toolsfv, debug, dqmdbg, logfs, optics, omr, persistent (factory reset protection),
+# up_param. What a ROM zip writes: super (system, vendor, product, odm), boot, dtbo, prism (measured in
+# the 2026.12.14 updater-script); a kernel zip: boot; the recovery itself: recovery, cache, userdata,
+# metadata, misc; an image flashed from the install page may be vbmeta.
+writable = ["super", "boot", "dtbo", "prism", "recovery", "cache", "userdata", "metadata", "misc", "vbmeta"]
 
 # measured: all present under /dev/block/by-name. mdm1m9kefs1/2/3/c exist as well; whether they
 # belong in the backup is an open question in docs/r8q-port.md.

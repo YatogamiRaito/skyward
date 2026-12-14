@@ -460,6 +460,12 @@ pub struct Partitions {
     /// Skyward's own writes to it are refused. None unless named.
     #[serde(default)]
     pub protected: Vec<String>,
+    /// Where named, the only partitions the recovery writes: every other
+    /// partition `/dev/block/by-name` holds is held as a protected one is,
+    /// so one the configuration does not know, such as a newer firmware's,
+    /// is held too. None means only `protected` is held.
+    #[serde(default)]
+    pub writable: Vec<String>,
 }
 
 /// A program from the phone's own partitions that the recovery keeps
