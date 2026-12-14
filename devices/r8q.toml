@@ -17,6 +17,11 @@ stopped = ["dsmsd"]
 codename = "r8q"
 brand = "Samsung"
 model = "Galaxy S20 FE"
+# The two models with the r8q board this recovery is made for: the same PIT (84 entries), the same stock
+# recovery ramdisk but for model strings and the NFC chip's name, and the same set of boards in the
+# recovery's DTBO (the SM-G781B's are board-id 04 and 05). Any other r8q phone (SM-G781N/U/U1/W/V/0,
+# SM-G7810) starts the recovery in read-only mode. Told by the bootloader's version (G780G..., G781B...).
+models = ["SM-G780G", "SM-G781B"]
 ab = false
 # Samsung: the bootloader's own mode is Download mode (`reboot,download`, the kernel's sec_debug table);
 # the reboot page offers it in the bootloader's place and leaves out EDL.

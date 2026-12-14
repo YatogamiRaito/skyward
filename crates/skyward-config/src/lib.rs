@@ -393,6 +393,28 @@ pub struct Device {
     /// System property that carries the vendor OS version.
     #[serde(default = "default_os_version_prop")]
     pub os_version_prop: String,
+    /// The model numbers this recovery is made for, as Samsung writes them
+    /// (`SM-G780G`), where one codename covers several models. A phone that
+    /// is none of them starts the recovery in read-only mode. None: every
+    /// phone of the codename is taken as one.
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
+impl Device {
+    /// Which of [`Device::models`] the phone is: by its bootloader's
+    /// version, which starts with the model number without `SM-`
+    /// (`G781BXXSIHYJ1`) and which nothing on the phone can change, or,
+    /// where the bootloader gives none, by the model it names
+    /// (`androidboot.em.model`). None where it is none of them, or where
+    /// no models are named.
+    pub fn model_of(&self, bootloader: Option<&str>, em_model: Option<&str>) -> Option<&str> {
+        let bootloader = bootloader.filter(|b| !b.is_empty());
+        self.models.iter().map(String::as_str).find(|m| match bootloader {
+            Some(b) => b.starts_with(m.strip_prefix("SM-").unwrap_or(m)),
+            None => em_model == Some(*m),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1093,6 +1115,25 @@ mod tests {
         assert_eq!(wlan.service.as_deref(), Some("android.hardware.wifi.supplicant.ISupplicant/default"));
         assert_eq!(wlan.probe, "http://connect.rom.miui.com/generate_204");
         assert_eq!(cfg.update.expect("its update server is known").server, "https://update.miui.com/updates/miotaV3.php");
+    }
+
+    #[test]
+    fn r8q_is_made_for_the_sm_g780g_and_sm_g781b_and_no_other_s20_fe() {
+        let cfg = DeviceConfig::parse(include_str!("../../../devices/r8q.toml")).unwrap();
+        let d = &cfg.device;
+        assert_eq!(d.models, ["SM-G780G", "SM-G781B"]);
+        assert_eq!(d.model_of(Some("G780GXXSHEYJ1"), None), Some("SM-G780G"));
+        assert_eq!(d.model_of(Some("G781BXXSIHYJ1"), Some("SM-G781B")), Some("SM-G781B"));
+        for other in ["G781NKSU5HXX1", "G781UUEU4GVK1", "G781WVLS3GWA1", "G7810ZCU3GVK7", "G780FXXU9HXX1"] {
+            assert_eq!(d.model_of(Some(other), None), None, "{other}");
+            assert_eq!(d.model_of(Some(other), Some("SM-G781B")), None, "the bootloader decides: {other}");
+        }
+        assert_eq!(d.model_of(None, Some("SM-G781B")), Some("SM-G781B"), "no bootloader: the model it names");
+        assert_eq!(d.model_of(Some(""), Some("SM-G780G")), Some("SM-G780G"), "an empty bootloader counts as none");
+        assert_eq!(d.model_of(None, Some("SM-G781N")), None);
+        assert_eq!(d.model_of(None, None), None);
+        let open = DeviceConfig::parse("[device]\ncodename = \"x\"\n").unwrap();
+        assert_eq!(open.device.model_of(Some("anything"), None), None, "no models named, none matched (and none held)");
     }
 
     #[test]

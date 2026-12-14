@@ -1468,7 +1468,11 @@ fn clean_up(before: &[(i32, PathBuf)], mapped: &SlotMaps) -> Result<()> {
 /// What the phone tells the computer it is.
 fn banner(mode: &str) -> Vec<u8> {
     let p = |name| prop(name).unwrap_or_default();
-    adb::banner(mode, &p("ro.product.name"), &p("ro.product.model"), &p("ro.product.device"))
+    // A Samsung bootloader names the model it runs on; the recovery's own
+    // properties name the one its ramdisk was taken from, the same on every
+    // model that shares it.
+    let model = prop("ro.boot.em.model").filter(|m| !m.is_empty()).unwrap_or_else(|| p("ro.product.model"));
+    adb::banner(mode, &p("ro.product.name"), &model, &p("ro.product.device"))
 }
 
 fn failed(e: anyhow::Error) -> Outcome {

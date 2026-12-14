@@ -159,7 +159,15 @@ pub fn collect_with(cfg: &DeviceConfig, battery: Option<Battery>) -> Result<Devi
     Ok(DeviceInfo {
         // The system names the exact edition; the configured model covers a
         // system whose partitions are not mounted.
-        model: system.get("ro.product.marketname").unwrap_or_else(|| cfg.device.model.clone()),
+        // A codename that covers several models adds which one this is.
+        model: {
+            let name = system.get("ro.product.marketname").unwrap_or_else(|| cfg.device.model.clone());
+            let read = |p: &str| skyward_sys::prop(p).filter(|v| !v.is_empty());
+            match cfg.device.model_of(read("ro.boot.bootloader").as_deref(), read("ro.boot.em.model").as_deref()) {
+                Some(number) => format!("{name} ({number})"),
+                None => name,
+            }
+        },
         codename: cfg.device.codename.clone(),
         soc: cfg.device.soc.clone(),
         cpu: cpu(Path::new(CPU))?,

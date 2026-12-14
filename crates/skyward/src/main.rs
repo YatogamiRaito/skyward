@@ -946,6 +946,8 @@ fn recovery() -> Result<()> {
         }
     };
     #[cfg(target_os = "android")]
+    hold_other_models();
+    #[cfg(target_os = "android")]
     leave_read_only_mode_in_time();
     run().inspect_err(|e| {
         let _ = skyward_sys::kmsg(&format!("recovery failed: {e:#}"));
@@ -1009,6 +1011,44 @@ const FAILED_ADB_FOR: std::time::Duration = std::time::Duration::from_secs(3 * 6
 /// the system on its own.
 #[cfg(target_os = "android")]
 const READ_ONLY_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// On a phone the configuration's models do not include, such as another
+/// model with the same board, start in read-only mode: nothing is written
+/// but misc, and the system starts in time as in read-only mode. A phone
+/// it does include is named in the kernel log; so is one whose
+/// configuration names no models, as every phone was before.
+#[cfg(target_os = "android")]
+fn hold_other_models() {
+    use skyward_block::guard::{self, Guard};
+    let cfg = match DeviceConfig::load(Path::new("/").join(ramdisk::CONFIG)) {
+        Ok(cfg) => cfg,
+        // The guard holds as in read-only mode then already.
+        Err(_) => return,
+    };
+    let models = &cfg.device.models;
+    if models.is_empty() {
+        return;
+    }
+    let read = |prop: &str, param: &str| {
+        skyward_sys::prop(prop).filter(|v| !v.is_empty()).or_else(|| skyward_block::boot_param(param).ok().flatten())
+    };
+    let bootloader = read("ro.boot.bootloader", "androidboot.bootloader");
+    let em_model = read("ro.boot.em.model", "androidboot.em.model");
+    match cfg.device.model_of(bootloader.as_deref(), em_model.as_deref()) {
+        Some(model) => {
+            let _ = skyward_sys::kmsg(&format!("model {model} (bootloader {})", bootloader.as_deref().unwrap_or("not given")));
+        }
+        None => {
+            let _ = skyward_sys::kmsg(&format!(
+                "this recovery is made for {}; this phone says bootloader {bootloader:?}, model {em_model:?}: read-only mode",
+                models.join(", ")
+            ));
+            if !guard::current().read_only() {
+                guard::put(Guard::read_only_mode(Path::new(skyward_block::BY_NAME)));
+            }
+        }
+    }
+}
 
 /// In read-only mode, start the system after [`READ_ONLY_FOR`], however the
 /// recovery stands: one brought up for the first time may show nothing and
