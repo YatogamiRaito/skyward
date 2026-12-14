@@ -174,9 +174,17 @@ pub fn factory_reset(reformat: Option<String>) -> Result<Plan, Stop> {
             return Ok(Err(Refusal::Update(hold)));
         }
         let data = first(DATA)?;
-        if !skyward_crypto::encryption::made_afresh(&data) && reformat.is_none() {
-            return Ok(Err(Refusal::NotRebuilt));
-        }
+        // A data partition the system does not make afresh as it starts is
+        // made afresh here, as Android's own recovery always makes it: as
+        // the phone's table says it is to be, files encrypted one by one
+        // as the system then sets up. One encrypted whole without the key's
+        // place is still refused: the system would not find the key.
+        let reformat = match reformat {
+            Some(filesystem) => Some(filesystem),
+            None if skyward_crypto::encryption::made_afresh(&data) => None,
+            None if skyward_crypto::encryption::made_here(&data) => Some(data.filesystem.clone()),
+            None => return Ok(Err(Refusal::NotRebuilt)),
+        };
         Ok(Ok(Plan { data, cache: cache()?, metadata: first(METADATA)?, reformat }))
     })();
     match plan {
@@ -213,11 +221,12 @@ impl Plan {
     /// Erase each part, telling `tell` of each as it begins. The programs
     /// holding the data partition end and the partition is closed; then it
     /// is discarded whole, and the system makes it afresh the next time it
-    /// starts, under a new key where it encrypts it. Asked for another
-    /// filesystem, every part is made afresh as it here instead, as
-    /// Android's own recovery makes them: the data partition on the
-    /// partition itself, which a system that encrypts it whole encrypts
-    /// again as it next starts. Unless `keep_memtag_mode`, the memory
+    /// starts, under a new key where it encrypts it. Where the system asked
+    /// for a filesystem, or does not make the partition afresh itself, the
+    /// data partition is made afresh here instead, as Android's own
+    /// recovery makes it, on the partition itself, which a system that
+    /// encrypts it whole encrypts again as it next starts; the cache
+    /// partition and /metadata are made as the phone's table has them. Unless `keep_memtag_mode`, the memory
     /// tagging asked of the bootloader is forgotten too.
     pub fn carry_out(self, keep_memtag_mode: bool, tell: &mut dyn FnMut(Event)) -> Result<(), Stop> {
         tell(Event::At(Step::Data));
@@ -235,13 +244,16 @@ impl Plan {
             None => erase::discard(Path::new(&device)),
         }
         .map_err(failed(Step::Data))?;
-        let made_as = |entry: &Entry| self.reformat.clone().unwrap_or_else(|| entry.filesystem.clone());
+        // Only the data partition takes the filesystem asked for, as in
+        // Android's own recovery: the cache partition and /metadata are made
+        // as the phone's table has them, which its first stage mounts them
+        // as, and which a kernel update mounts the cache partition as.
         if let Some(cache) = &self.cache {
             tell(Event::At(Step::Cache));
-            remake_cache(cache, &made_as(cache)).map_err(failed(Step::Cache))?;
+            remake_cache(cache, &cache.filesystem).map_err(failed(Step::Cache))?;
         }
         tell(Event::At(Step::Metadata));
-        remake(&self.metadata, &made_as(&self.metadata)).map_err(failed(Step::Metadata))?;
+        remake(&self.metadata, &self.metadata.filesystem).map_err(failed(Step::Metadata))?;
         if !keep_memtag_mode {
             bcb::forget_memtag_mode(&bcb::misc()).map_err(failed(Step::Metadata))?;
         }
@@ -516,9 +528,41 @@ pub fn remake(entry: &Entry, filesystem: &str) -> Result<()> {
 
 /// Whether the filesystem made for an entry looks names up without regard
 /// to case: the data partition's, where the system's shared storage asks
-/// for it, as Android's own recovery makes it.
+/// for it, as Android's own recovery makes it. The property is the
+/// installed system's: a recovery whose ramdisk came from the stock one
+/// may not carry it, as the Galaxy S20 FE's does not, so where the
+/// recovery's own properties do not say, the installed system's build
+/// properties do, and where those cannot be read, the device's
+/// configuration. A data partition the system expects case folded and
+/// made without it leaves its shared storage broken.
 fn casefolds(entry: &Entry) -> bool {
-    entry.mount_point == DATA && skyward_sys::bool_prop(CASEFOLD, false)
+    if entry.mount_point != DATA {
+        return false;
+    }
+    let installed = || -> Option<bool> {
+        let props = match skyward_vab::current_slot().ok()? {
+            Some(slot) => skyward_info::installed_props(slot),
+            None => skyward_info::installed_props_without_slots(),
+        };
+        props.ok()?.get(CASEFOLD).map(|v| yes(v))
+    };
+    let configured = || -> Option<bool> {
+        skyward_config::DeviceConfig::load(Path::new("/").join(skyward_config::ramdisk::CONFIG)).ok()?.wipe.data_casefold
+    };
+    let (folds, said_by) = match skyward_sys::prop(CASEFOLD) {
+        Some(v) => (yes(&v), "the recovery's properties"),
+        None => match installed() {
+            Some(folds) => (folds, "the installed system's properties"),
+            None => (configured().unwrap_or(false), "the device's configuration"),
+        },
+    };
+    let _ = skyward_sys::kmsg(&format!("the data partition is made {}case folded, as {said_by} say", if folds { "" } else { "not " }));
+    folds
+}
+
+/// A property's value read as Android reads a yes.
+fn yes(value: &str) -> bool {
+    matches!(value.trim(), "1" | "y" | "yes" | "on" | "true")
 }
 
 /// Let go of the data partition: every program but this one holding what is

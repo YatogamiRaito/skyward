@@ -89,6 +89,14 @@ protected = [
 # metadata, misc; an image flashed from the install page may be vbmeta.
 writable = ["super", "boot", "dtbo", "prism", "recovery", "cache", "userdata", "metadata", "misc", "vbmeta"]
 
+# measured (2026-11-14 boot log, fsck.f2fs): the data partition this ROM runs on, made by OrangeFox's
+# make_f2fs, has "encrypt extra_attr project_quota quota verity casefold" and no compression; the vendor
+# sets external_storage.casefold.enabled=1, which the recovery's own ramdisk does not carry. The kernel
+# (4.19) has no f2fs compression: a data partition made with it would not mount. The table's fscompress is
+# left out for that reason, by what the kernel lists in /sys/fs/f2fs/features.
+[wipe]
+data_casefold = true
+
 # measured: all present under /dev/block/by-name. mdm1m9kefs1/2/3/c exist as well; whether they
 # belong in the backup is an open question in docs/r8q-port.md.
 [backup]

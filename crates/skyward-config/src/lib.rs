@@ -283,6 +283,11 @@ pub struct Wipe {
     /// records, the folders staying.
     #[serde(default)]
     pub logs: Vec<String>,
+    /// Whether the data partition is made case folded, where neither the
+    /// recovery's properties nor the installed system's say: the system's
+    /// `external_storage.casefold.enabled`, as its vendor partition sets it.
+    #[serde(default)]
+    pub data_casefold: Option<bool>,
 }
 
 /// The data partition, which the folders erasing takes in are in.
