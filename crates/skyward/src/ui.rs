@@ -433,10 +433,14 @@ fn export_logs(recovery: bool, kernel: bool, into: &Path, zone: &TimeZone) -> Re
     let ownership = ownership(there)?;
     let folder = into.join(skyward_ui::fmt::stamp(unix_now()?, zone));
     skyward_files::make_folders(&folder, ownership)?;
+    // Logs leave the phone, often for a public issue: what names the phone
+    // or its owner (serial numbers, MAC addresses, network names) is taken
+    // out of every one.
     let save = |name: &str, contents: &[u8]| -> Result<()> {
         let path = folder.join(name);
         let mut file = skyward_files::make_file(&path, ownership)?;
-        file.write_all(contents).with_context(|| format!("write {}", path.display()))?;
+        let contents = crate::redact::redact(&String::from_utf8_lossy(contents));
+        file.write_all(contents.as_bytes()).with_context(|| format!("write {}", path.display()))?;
         file.sync_all().with_context(|| format!("write {}", path.display()))
     };
     if recovery {
@@ -3215,8 +3219,13 @@ impl Pages<'_> {
     /// boot.
     fn enter_recovery(&mut self) -> Result<()> {
         skyward_sys::usb::switch(skyward_sys::usb::resting(), USB_TIMEOUT)?;
-        let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
-        crate::prepare(self.cfg, slot)?;
+        // A phone without A/B slots mounted its partitions from super read-only
+        // at start, and nothing runs from them, so there is nothing to bring
+        // back: asking it for its slot only failed, and took the recovery down.
+        if self.cfg.device.ab {
+            let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+            crate::prepare(self.cfg, slot)?;
+        }
         self.read_at = Instant::now();
         read_details(self.cfg, &mut self.info, &mut self.unread.details)?;
         self.fastboot = false;

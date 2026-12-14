@@ -30,6 +30,8 @@ mod partwork;
 mod pty;
 #[cfg(target_os = "android")]
 mod readings;
+#[cfg(any(target_os = "android", test))]
+mod redact;
 #[cfg(target_os = "android")]
 mod relabel;
 #[cfg(target_os = "android")]
@@ -837,10 +839,22 @@ fn recovery() -> Result<()> {
         }
         skyward_sys::set_prop("sys.usb.config", "adb")?;
         let misc = bcb::misc();
-        let message = bcb::read(&misc)?;
+        // A message this recovery cannot read, or one it does not know, is
+        // not acted on: the recovery starts at its menu instead of failing
+        // at every start, which left the phone on its logo while init
+        // started it anew every five seconds.
+        let message = bcb::read(&misc).unwrap_or_else(|e| {
+            let _ = skyward_sys::kmsg(&format!("misc not read, starting at the menu: {e:#}"));
+            bcb::Bcb::default()
+        });
         let request = message.request();
-        if !request.work.lasts() {
-            bcb::clear(&misc)?;
+        if !request.work.lasts()
+            && let Err(e) = bcb::clear(&misc)
+        {
+            // Left as it was, the message brings the phone back here at its
+            // next start, which the menu still leaves by Reboot > System
+            // only if the bootloader follows the reboot reason.
+            skyward_sys::kmsg(&format!("misc not cleared: {e:#}"))?;
         }
         let cfg = DeviceConfig::load(Path::new("/").join(ramdisk::CONFIG))?;
         skyward_sys::kmsg(&format!(
@@ -934,8 +948,14 @@ fn recovery() -> Result<()> {
     leave_read_only_mode_in_time();
     run().inspect_err(|e| {
         let _ = skyward_sys::kmsg(&format!("recovery failed: {e:#}"));
+        // A writable recovery that keeps failing does the same as one in
+        // read-only mode once it has failed a few times in a row since the
+        // phone started: the count is kept where init's restarts of the
+        // service leave it, and a restart of the phone starts it again.
         #[cfg(target_os = "android")]
-        if skyward_block::guard::current().read_only() && !kernel_update_panicked() {
+        let failed = count_failure(Path::new(skyward_sys::RUN));
+        #[cfg(target_os = "android")]
+        if (skyward_block::guard::current().read_only() || failed >= FAILURES_BEFORE_SYSTEM) && !kernel_update_panicked() {
             // A recovery brought up on a phone for the first time, in
             // read-only mode, starts the system rather than fail again and
             // again: init would start it anew every five seconds, and the
@@ -944,7 +964,7 @@ fn recovery() -> Result<()> {
             // read from a computer while the phone still holds it.
             let usb = skyward_sys::usb::set("adb", std::time::Duration::from_secs(5));
             let _ = skyward_sys::kmsg(&format!(
-                "read-only mode: the recovery failed; adb is offered ({}) for {} s, then the system starts",
+                "the recovery failed ({failed} times since the phone started); adb is offered ({}) for {} s, then the system starts",
                 usb.map_or_else(|e| format!("{e:#}"), |()| "up".into()),
                 FAILED_ADB_FOR.as_secs()
             ));
@@ -961,6 +981,22 @@ fn recovery() -> Result<()> {
 #[cfg(target_os = "android")]
 fn kernel_update_panicked() -> bool {
     kupdate::last_start_panicked(&std::fs::read("/proc/last_kmsg").unwrap_or_default())
+}
+
+/// How many times in a row a writable recovery may fail to start before it
+/// gives up as one in read-only mode does.
+#[cfg(any(target_os = "android", test))]
+const FAILURES_BEFORE_SYSTEM: u32 = 3;
+
+/// Count one more failure to start in `dir`, the recovery's own directory,
+/// which lives as long as the phone stays on, and return how many there
+/// have been. A count that cannot be kept counts as the first.
+#[cfg(any(target_os = "android", test))]
+fn count_failure(dir: &Path) -> u32 {
+    let file = dir.join("failures");
+    let failed = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0).saturating_add(1);
+    let _ = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&file, failed.to_string()));
+    failed
 }
 
 /// How long a recovery in read-only mode that failed offers adb before it
@@ -1176,4 +1212,25 @@ fn modules(source: &str) -> Result<()> {
         println!("  {m}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failures_count_up_from_one_and_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        assert_eq!(count_failure(&run), 1, "a first failure, the directory made for it");
+        assert_eq!(count_failure(&run), 2);
+        assert_eq!(count_failure(&run), FAILURES_BEFORE_SYSTEM);
+    }
+
+    #[test]
+    fn an_unreadable_count_counts_as_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("failures"), "garbage").unwrap();
+        assert_eq!(count_failure(dir.path()), 1);
+    }
 }
