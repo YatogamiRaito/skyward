@@ -78,9 +78,13 @@ pub fn made_afresh(entry: &Entry) -> bool {
 /// not make it afresh itself ([`made_afresh`]): a partition not encrypted
 /// whole, whose files the system encrypts one by one as it sets them up
 /// again. One encrypted whole that the system does not make afresh is not:
-/// the system would not find a key made here.
+/// the system would map its key over a filesystem made without it. Android
+/// encrypts the partition whole wherever the table says where its key is
+/// kept (`keydirectory`), `metadata_encryption` naming only the cipher where
+/// it is not the default; the Galaxy S20 FE's table names none, and its
+/// data partition is encrypted whole all the same.
 pub fn made_here(entry: &Entry) -> bool {
-    !made_afresh(entry) && entry.extra("metadata_encryption").is_none()
+    !made_afresh(entry) && entry.extra("metadata_encryption").is_none() && entry.extra("keydirectory").is_none()
 }
 
 /// Where the phone keeps the key for the filesystem an entry describes.
@@ -117,9 +121,12 @@ mod tests {
 
     #[test]
     fn a_data_partition_the_system_does_not_make_afresh_is_made_in_the_recovery_unless_encrypted_whole() {
-        // The Galaxy S20 FE: files encrypted one by one, not formattable.
+        // The Galaxy S20 FE: not formattable, and encrypted whole under the
+        // default cipher, as its key's place says (vold maps it at boot).
         let s20fe = entry("latemount,wait,check,fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized,fscompress,keydirectory=/metadata/vold/metadata_encryption,quota,reservedsize=128M,checkpoint=fs");
-        assert!(!made_afresh(&s20fe) && made_here(&s20fe));
+        assert!(!made_afresh(&s20fe) && !made_here(&s20fe), "refused: encrypted whole, the system would not make it afresh");
+        let files_only = entry("latemount,wait,check,fileencryption=aes-256-xts:aes-256-cts:v2,quota");
+        assert!(!made_afresh(&files_only) && made_here(&files_only));
         let formattable = entry("formattable,fileencryption=aes-256-xts,metadata_encryption=aes-256-xts,keydirectory=/metadata/vold/metadata_encryption");
         assert!(made_afresh(&formattable) && !made_here(&formattable), "the system makes it afresh");
         let whole_no_key = entry("fileencryption=aes-256-xts,metadata_encryption=aes-256-xts");

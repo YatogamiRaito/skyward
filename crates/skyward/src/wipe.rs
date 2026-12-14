@@ -177,8 +177,8 @@ pub fn factory_reset(reformat: Option<String>) -> Result<Plan, Stop> {
         // A data partition the system does not make afresh as it starts is
         // made afresh here, as Android's own recovery always makes it: as
         // the phone's table says it is to be, files encrypted one by one
-        // as the system then sets up. One encrypted whole without the key's
-        // place is still refused: the system would not find the key.
+        // as the system then sets up. One encrypted whole is refused: the
+        // system would map its key over a filesystem made without it.
         let reformat = match reformat {
             Some(filesystem) => Some(filesystem),
             None if skyward_crypto::encryption::made_afresh(&data) => None,
