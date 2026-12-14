@@ -76,7 +76,6 @@ impl App {
                     Switch::Signature => &mut self.state.check_signature,
                     Switch::KeepRecovery => &mut self.state.keep_recovery,
                     Switch::ShowPassword => &mut self.state.show_password,
-                    Switch::RememberWlan => &mut self.state.remember_wlan,
                     Switch::Wlan | Switch::SystemTimeZone => unreachable!("the switch is turned above"),
                 };
                 *on = !*on;
@@ -432,16 +431,6 @@ impl App {
                 match network.security {
                     Security::Wep => self.say(l.pick(texts::toast::WEP_UNSUPPORTED), now),
                     Security::Enterprise => self.say(l.pick(texts::toast::ENTERPRISE_UNSUPPORTED), now),
-                    // A network remembered joins with the key kept for it.
-                    s if rememberable(s) && self.known_key(&network.ssid).is_some() => {
-                        let key = self.known_key(&network.ssid).expect("looked at above");
-                        return vec![Effect::JoinWlan {
-                            ssid: network.ssid,
-                            name: network.name,
-                            security: network.security,
-                            password: Secret(WlanKey::Psk(key)),
-                        }];
-                    }
                     s if s.password() => self.ask_password(network),
                     _ => {
                         return vec![Effect::JoinWlan {
@@ -479,18 +468,9 @@ impl App {
                     self.open(Screen::WlanNetwork);
                 }
             }
-            // Forgetting the network joined leaves it, and forgets the key
-            // kept for it; one not joined is only forgotten.
             Action::LeaveNetwork => {
-                let joined = self.state.wlan.as_ref().and_then(|w| w.joined.as_ref()).map(|j| j.ssid.clone());
-                let shown = self.state.details.as_ref().map(|d| d.ssid.clone());
-                if let Some(ssid) = shown.clone().or(joined.clone()) {
-                    self.forget_wlan(&ssid);
-                }
                 let mut fx = self.back(now);
-                if joined.is_some() && (shown.is_none() || shown == joined) {
-                    fx.push(Effect::LeaveWlan);
-                }
+                fx.push(Effect::LeaveWlan);
                 return fx;
             }
             Action::Rescan => return vec![Effect::ScanWlan],
@@ -694,11 +674,7 @@ impl App {
                     match refused(l, network.security, &self.state.password) {
                         Some(why) => self.say(why, now),
                         None => {
-                            if self.state.remember_wlan && rememberable(network.security) {
-                                let psk = skyward_net::supplicant::psk(&network.ssid, &self.state.password);
-                                self.state.remembering = Some(KnownWlan { ssid: network.ssid.clone(), psk });
-                            }
-                            let password = Secret(std::mem::take(&mut self.state.password).into());
+                            let password = Secret(std::mem::take(&mut self.state.password));
                             let mut fx = self.back(now);
                             fx.push(Effect::JoinWlan { ssid: network.ssid, name: network.name, security: network.security, password });
                             return fx;
@@ -726,7 +702,7 @@ impl App {
                         None => {
                             let (name, security) = (a.name.clone(), a.security);
                             let password = match security.password() {
-                                true => Secret(std::mem::take(&mut self.state.password).into()),
+                                true => Secret(std::mem::take(&mut self.state.password)),
                                 false => Secret::default(),
                             };
                             let mut fx = self.back(now);

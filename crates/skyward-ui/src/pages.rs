@@ -2,7 +2,7 @@ use crate::app::{
     Action, BackupAt, BackupEnd, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field, FileKind,
     FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, Install, JobEnd, Keys, Pick, Place, Region, Rows,
     Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
-    ADDABLE, BACKUP_PARTS, rememberable, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, starting,
+    ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, starting,
 };
 use crate::canvas::Canvas;
 use crate::color::Rgba;
@@ -2634,19 +2634,8 @@ pub fn wlan_password(cx: &Ctx) -> Frame {
     let y = widgets::section_first(&mut c, t, f, top, &network.name);
     let shown = if s.show_password { s.password.clone() } else { "•".repeat(s.password.chars().count()) };
     let (y, caret) = widgets::text_field(&mut c, t, f, y, &shown);
-    let mut rows = vec![Row::new(l.pick(texts::wlan::SHOW_PASSWORD)).trail(Trail::Switch(s.show_password))];
-    let mut switches = vec![Action::Toggle(Switch::ShowPassword)];
-    // A WPA2 network can be remembered by the key its password makes.
-    let remember = rememberable(network.security);
-    if remember {
-        rows.push(Row::new(l.pick(texts::wlan::REMEMBER)).trail(Trail::Switch(s.remember_wlan)));
-        switches.push(Action::Toggle(Switch::RememberWlan));
-    }
-    let show = widgets::list(&mut c, t, f, y + t.m.card_gap, &rows);
-    out.extend(hits(&show.rows, &switches));
-    if remember && s.remember_wlan {
-        widgets::footnote(&mut c, t, f, show.bottom, l.pick(texts::wlan::REMEMBER_NOTE));
-    }
+    let show = widgets::list(&mut c, t, f, y + t.m.card_gap, &[Row::new(l.pick(texts::wlan::SHOW_PASSWORD)).trail(Trail::Switch(s.show_password))]);
+    out.extend(hits(&show.rows, &[Action::Toggle(Switch::ShowPassword)]));
     keyboard_hits(&mut c, t, f, s, l.pick(texts::wlan::CONNECT), &mut out);
     Frame { caret: Some(caret), ..Frame::new(t, c, out, l.pick(texts::wlan::ENTER_PASSWORD), top) }
 }
@@ -2719,13 +2708,7 @@ pub fn wlan_network(cx: &Ctx) -> Frame {
             security,
         ];
         let y = widgets::detail_grid(&mut c, t, f, y, &items);
-        // One remembered and not joined is forgotten here.
-        if !s.known_wlans.iter().any(|k| k.ssid == network.ssid) {
-            return Frame::new(t, fit(c, t, y), out, title, top);
-        }
-        let forget = widgets::list(&mut c, t, f, y + t.m.card_gap, &[Row::new(l.pick(texts::wlan::FORGET)).tint(t.pal.danger).trail(Trail::None)]);
-        out.extend(hits(&forget.rows, &[Action::LeaveNetwork]));
-        return Frame::new(t, fit(c, t, forget.bottom), out, title, top);
+        return Frame::new(t, fit(c, t, y), out, title, top);
     };
     let mut items = vec![detail(Outline::Info, l.pick(texts::wlan::STATUS), fmt::joining(l, &j.stage).to_string())];
     match &j.stage {

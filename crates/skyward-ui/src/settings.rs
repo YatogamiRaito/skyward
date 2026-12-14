@@ -5,7 +5,7 @@
 //! a time zone by its name in the tz database, a part or a place by its
 //! name, so a later version that lists them otherwise reads them the same.
 
-use crate::app::{KnownWlan, Place, State, SystemZone, SCREEN_OFF, TIME_ZONES};
+use crate::app::{Place, State, SystemZone, SCREEN_OFF, TIME_ZONES};
 use crate::Lang;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -58,25 +58,6 @@ pub struct Settings {
     pub install: Install,
     pub backup: Backup,
     pub logs: Logs,
-    /// The networks remembered, each with the key its password made, not
-    /// the password.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub wlans: Vec<KeptWlan>,
-}
-
-/// A network remembered, as the file keeps it: its name and its key, both
-/// in hex, the name being any bytes.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeptWlan {
-    pub ssid: String,
-    pub psk: String,
-}
-
-/// What is printed of a network remembered leaves its key out.
-impl std::fmt::Debug for KeptWlan {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "KeptWlan({})", self.ssid)
-    }
 }
 
 /// The install page's options.
@@ -165,7 +146,6 @@ impl Settings {
                 verify: state.verify,
             },
             logs: Logs { kinds: names(&state.logs, &LOGS), to: LOG_PLACES[state.logs_to].to_string() },
-            wlans: state.known_wlans.iter().map(|k| KeptWlan { ssid: hex::encode(&k.ssid), psk: hex::encode(k.psk) }).collect(),
         }
     }
 
@@ -230,17 +210,6 @@ impl Settings {
         if let Some(at) = LOG_PLACES.iter().position(|place| *place == self.logs.to) {
             state.logs_to = at;
         }
-        // A network's name is 1 to 32 bytes and its key 32; any other entry
-        // is left out.
-        state.known_wlans = self
-            .wlans
-            .iter()
-            .filter_map(|kept| {
-                let ssid = hex::decode(&kept.ssid).ok().filter(|s| (1..=32).contains(&s.len()))?;
-                let psk = hex::decode(&kept.psk).ok()?.try_into().ok()?;
-                Some(KnownWlan { ssid, psk })
-            })
-            .collect();
     }
 }
 

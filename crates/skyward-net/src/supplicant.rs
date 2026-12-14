@@ -142,78 +142,18 @@ pub fn unescape(text: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// What a network is joined with: the password typed, or the key a WPA2
-/// network's password makes, as the recovery keeps it for a network it
-/// remembers. What is printed of either leaves it out.
-#[derive(Clone, PartialEq, Eq)]
-pub enum Key {
-    Password(String),
-    Psk([u8; PSK_LEN]),
-}
-
-impl Default for Key {
-    fn default() -> Key {
-        Key::Password(String::new())
-    }
-}
-
-impl From<&str> for Key {
-    fn from(password: &str) -> Key {
-        Key::Password(password.to_string())
-    }
-}
-
-impl From<String> for Key {
-    fn from(password: String) -> Key {
-        Key::Password(password)
-    }
-}
-
-impl std::fmt::Debug for Key {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Key::Password(password) => write!(f, "{} characters", password.chars().count()),
-            Key::Psk(_) => f.write_str("a kept key"),
-        }
-    }
-}
-
-/// How long the key a WPA2 password makes is.
-pub const PSK_LEN: usize = 32;
-
-/// The key a WPA2 network's password makes with the network's name, as
-/// every station makes it (IEEE 802.11i, PBKDF2 with HMAC-SHA1, 4096
-/// rounds): what joins the network in place of the password, which it does
-/// not give back.
-pub fn psk(ssid: &[u8], password: &str) -> [u8; PSK_LEN] {
-    let mut key = [0u8; PSK_LEN];
-    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password.as_bytes(), ssid, 4096, &mut key);
-    key
-}
-
 /// What sets up a network with id `id` to join it: its name, how it is
-/// protected and its password, or the key the password made, which joins a
-/// WPA2 network, and one that takes WPA3 too, as WPA2. The name and a WPA3 password go as hex,
+/// protected and its password. The name and a WPA3 password go as hex,
 /// which takes any byte; a WPA2 password goes in quotes, which the
 /// supplicant takes up to the last one, so a quote inside it stays. A
 /// network `hidden`, which answers only a scan that names it, is scanned
 /// for by name.
-pub fn network_commands(id: u32, ssid: &[u8], security: Security, key: &Key, hidden: bool) -> Result<Vec<String>> {
+pub fn network_commands(id: u32, ssid: &[u8], security: Security, password: &str, hidden: bool) -> Result<Vec<String>> {
     let set = |name: &str, value: String| format!("SET_NETWORK {id} {name} {value}");
     let mut commands = vec![set("ssid", hex::encode(ssid))];
     if hidden {
         commands.push(set("scan_ssid", "1".into()));
     }
-    if let Key::Psk(kept) = key {
-        ensure!(matches!(security, Security::Psk | Security::PskSae), "a kept key joins only a WPA2 network");
-        commands.push(set("key_mgmt", "WPA-PSK WPA-PSK-SHA256".into()));
-        commands.push(set("psk", hex::encode(kept)));
-        if security == Security::PskSae {
-            commands.push(set("ieee80211w", "1".into()));
-        }
-        return Ok(commands);
-    }
-    let Key::Password(password) = key else { unreachable!("a kept key went above") };
     let psk = || -> Result<String> {
         ensure!((8..=63).contains(&password.len()), "a WPA2 password is 8 to 63 characters long");
         ensure!(password.bytes().all(|b| (32..=126).contains(&b)), "a WPA2 password is printable ASCII");
@@ -453,39 +393,22 @@ mod tests {
     }
 
     #[test]
-    fn a_wpa2_password_makes_the_key_every_station_makes_and_a_kept_key_joins_as_wpa2() {
-        // IEEE 802.11i, annex H.4: "password" on "IEEE".
-        assert_eq!(hex::encode(psk(b"IEEE", "password")), "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e");
-        // And as wpa_passphrase makes it, on a name in UTF-8.
-        let key = psk("Skyward客厅".as_bytes(), "12345678");
-        let kept = Key::Psk(key);
-        let wpa2 = network_commands(0, "Skyward客厅".as_bytes(), Security::Psk, &kept, false).unwrap();
-        assert_eq!(wpa2[1..], ["SET_NETWORK 0 key_mgmt WPA-PSK WPA-PSK-SHA256".to_string(), format!("SET_NETWORK 0 psk {}", hex::encode(key))]);
-        let both = network_commands(1, b"Skyward", Security::PskSae, &kept, false).unwrap();
-        assert!(both.iter().all(|c| !c.contains("SAE")), "WPA3 takes the password itself, so the key joins as WPA2: {both:?}");
-        assert!(both.contains(&"SET_NETWORK 1 ieee80211w 1".to_string()));
-        assert!(network_commands(2, b"Skyward", Security::Sae, &kept, false).is_err(), "a WPA3-only network takes no kept key");
-        assert_eq!(format!("{kept:?}"), "a kept key", "what is printed leaves the key out");
-        assert_eq!(format!("{:?}", Key::from("secret12")), "8 characters");
-    }
-
-    #[test]
     fn a_network_is_set_up_with_its_name_and_password_written_as_the_supplicant_takes_them() {
-        let wpa2 = network_commands(0, "Skyward客厅".as_bytes(), Security::Psk, &Key::from("pass\"word"), false).unwrap();
+        let wpa2 = network_commands(0, "Skyward客厅".as_bytes(), Security::Psk, "pass\"word", false).unwrap();
         assert_eq!(
             wpa2,
             ["SET_NETWORK 0 ssid 536b7977617264e5aea2e58e85", "SET_NETWORK 0 key_mgmt WPA-PSK WPA-PSK-SHA256", "SET_NETWORK 0 psk \"pass\"word\""]
         );
-        let wpa3 = network_commands(2, b"Skyward",Security::Sae, &Key::from("short"), false).unwrap();
+        let wpa3 = network_commands(2, b"Skyward",Security::Sae, "short", false).unwrap();
         assert_eq!(wpa3[1..], ["SET_NETWORK 2 key_mgmt SAE", "SET_NETWORK 2 sae_password 73686f7274", "SET_NETWORK 2 ieee80211w 2"]);
-        let both = network_commands(1, b"Skyward",Security::PskSae, &Key::from("12345678"), false).unwrap();
+        let both = network_commands(1, b"Skyward",Security::PskSae, "12345678", false).unwrap();
         assert!(both.contains(&"SET_NETWORK 1 psk \"12345678\"".to_string()));
         assert!(both.contains(&"SET_NETWORK 1 sae_password 3132333435363738".to_string()));
-        assert_eq!(network_commands(0, b"Skyward",Security::Open, &Key::from(""), false).unwrap()[1], "SET_NETWORK 0 key_mgmt NONE");
-        assert!(network_commands(0, b"Skyward",Security::Psk, &Key::from("1234567"), false).is_err(), "a WPA2 password is 8 characters at least");
-        assert!(network_commands(0, b"Skyward",Security::Psk, &Key::from("密码密码密码密码"), false).is_err(), "a WPA2 password is ASCII");
-        assert!(network_commands(0, b"Skyward",Security::Wep, &Key::from("12345"), false).is_err());
-        let hidden = network_commands(3, b"Skyward", Security::Open, &Key::from(""), true).unwrap();
+        assert_eq!(network_commands(0, b"Skyward",Security::Open, "", false).unwrap()[1], "SET_NETWORK 0 key_mgmt NONE");
+        assert!(network_commands(0, b"Skyward",Security::Psk, "1234567", false).is_err(), "a WPA2 password is 8 characters at least");
+        assert!(network_commands(0, b"Skyward",Security::Psk, "密码密码密码密码", false).is_err(), "a WPA2 password is ASCII");
+        assert!(network_commands(0, b"Skyward",Security::Wep, "12345", false).is_err());
+        let hidden = network_commands(3, b"Skyward", Security::Open, "", true).unwrap();
         assert_eq!(hidden, ["SET_NETWORK 3 ssid 536b7977617264", "SET_NETWORK 3 scan_ssid 1", "SET_NETWORK 3 key_mgmt NONE"]);
     }
 

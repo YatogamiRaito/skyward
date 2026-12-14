@@ -9,7 +9,7 @@ use skyward_net::dhcp::{self, Kept, Lease};
 use skyward_net::http::Servers;
 use skyward_net::iface;
 use skyward_net::reach::{self, Reach};
-use skyward_net::supplicant::{self, Bss, Control, Event as Told, Key, Security};
+use skyward_net::supplicant::{self, Bss, Control, Event as Told, Security};
 use skyward_net::wlan::{self, Joined, Link, Next, Power, Stage, Traffic, Wlan};
 use skyward_sys::worker::{self, Teller};
 use std::fs;
@@ -79,7 +79,7 @@ pub enum Command {
     On,
     Off,
     Scan,
-    Join { ssid: Vec<u8>, name: String, security: Security, password: Key },
+    Join { ssid: Vec<u8>, name: String, security: Security, password: String },
     Leave,
 }
 
@@ -370,7 +370,7 @@ impl Station {
         self.state.power = Power::Failed(format!("{e:#}"));
     }
 
-    fn join(&self, joined: &Joined, password: &Key) -> Result<()> {
+    fn join(&self, joined: &Joined, password: &str) -> Result<()> {
         let r = self.running.as_ref().context("the WLAN is off")?;
         r.control.order("REMOVE_NETWORK all")?;
         let id: u32 = r.control.ask("ADD_NETWORK")?.trim().parse().context("wpa_supplicant numbered the network with no number")?;
