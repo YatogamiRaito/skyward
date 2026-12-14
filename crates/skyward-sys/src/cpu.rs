@@ -15,8 +15,16 @@ const CPUFREQ: &str = "/sys/devices/system/cpu/cpufreq";
 const GOVERNORS: [&str; 2] = ["walt", "schedutil"];
 
 /// Qualcomm's CPU idle driver keeps idle cores from powering down until it
-/// is told to let them, as the phones' own boot scripts tell it.
-const SLEEP_DISABLED: &str = "/sys/devices/system/cpu/qcom_lpm/parameters/sleep_disabled";
+/// is told to let them, as the phones' own boot scripts tell it: the GKI
+/// kernels' qcom_lpm, and the older kernels' lpm_levels (the S20 FE's
+/// 4.19, whose boot command line starts it with sleep disabled).
+const SLEEP_SWITCHES: [&str; 2] =
+    ["/sys/devices/system/cpu/qcom_lpm/parameters/sleep_disabled", "/sys/module/lpm_levels/parameters/sleep_disabled"];
+
+/// The idle switch this phone's kernel has, the GKI one where both show.
+fn sleep_switch() -> &'static Path {
+    SLEEP_SWITCHES.iter().map(Path::new).find(|p| p.exists()).unwrap_or(Path::new(SLEEP_SWITCHES[0]))
+}
 
 /// Where the kernel keeps the devices whose clocks follow their load: the
 /// buses between the CPUs, their caches and memory, and the storage.
@@ -77,8 +85,9 @@ pub fn run_as_system() -> Result<Vec<String>> {
             None => done.push(format!("{name} offers none of {GOVERNORS:?}, only {}", available.trim())),
         }
     }
-    if Path::new(SLEEP_DISABLED).exists() {
-        fs::write(SLEEP_DISABLED, "N").with_context(|| format!("write {SLEEP_DISABLED}"))?;
+    let sleep = sleep_switch();
+    if sleep.exists() {
+        fs::write(sleep, "N").with_context(|| format!("write {}", sleep.display()))?;
         done.push("idle cores power down".into());
     }
     Ok(done)
@@ -113,7 +122,7 @@ impl Boost {
     pub fn start() -> Boost {
         Boost::start_in(&Places {
             cpufreq: Path::new(CPUFREQ),
-            sleep: Path::new(SLEEP_DISABLED),
+            sleep: sleep_switch(),
             devfreq: Path::new(DEVFREQ),
             interrupts: Path::new(INTERRUPTS),
             irq: Path::new(IRQ),
