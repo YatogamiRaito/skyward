@@ -148,6 +148,7 @@ backup_until_read = "Les partitions système ne sont pas sauvegardées tant que 
 restore_until_read = "Les partitions de démarrage et les partitions système ne sont pas restaurées tant que l’état de la mise à jour est illisible."
 other_phone = "Cette sauvegarde provient d’un autre appareil ({device}) et ne peut pas être restaurée sur ce téléphone."
 resized = "La taille de {name} a changé depuis la sauvegarde\u00A0; le système a peut-être été mis à jour. Les partitions système de la sauvegarde ne peuvent pas être restaurées sur le système actuel."
+held = "{name} contient l'identité et les réglages réseau du téléphone, et ce recovery n'y écrit jamais. Laissez-le hors de la restauration."
 older_android = "La partition data de cette sauvegarde vient d’Android {was}, et ce téléphone utilise Android {now}. Un Android plus ancien ne peut pas la lire\u00A0; elle ne peut donc pas être restaurée."
 
 [update.standing]

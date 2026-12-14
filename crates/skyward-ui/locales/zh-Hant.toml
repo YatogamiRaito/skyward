@@ -148,6 +148,7 @@ backup_until_read = "無法讀取更新狀態，暫不備份系統分割區。"
 restore_until_read = "無法讀取更新狀態，暫不還原啟動分割區和系統分割區。"
 other_phone = "這份備份來自其他裝置（{device}），無法還原到本機。"
 resized = "{name} 的大小與備份時不同，系統可能已更新。這份備份中的系統分割區無法還原到目前的系統。"
+held = "{name} 保存著手機的識別資訊和網路設定，本復原模式從不寫入它。請在復原時不要選擇它。"
 older_android = "這份備份的 data 分割區來自 Android {was}，本機目前為 Android {now}，無法還原到較舊的 Android 版本。"
 
 [update.standing]

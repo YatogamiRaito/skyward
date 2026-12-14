@@ -345,6 +345,25 @@ pub fn map_whole(slot: Slot, base_name: &str, name: &str, readonly: bool) -> Res
     Ok(Whole { name: name.into(), device, size: bytes(p) })
 }
 
+/// On a phone without A/B slots, the partitions in super that hold data,
+/// by name with the bytes each holds, in the order super lists them.
+pub fn single_sizes() -> Result<Vec<(String, u64)>> {
+    let md = skyward_lp::read(&super_device(), 0)?;
+    Ok(single_partitions(&md).into_iter().map(|p| (p.name.clone(), bytes(p))).collect())
+}
+
+/// On a phone without A/B slots, map the partition in super `base_name`
+/// whole as `name`, read-only or not, beside the mapping the recovery
+/// mounts. Such a phone has no update snapshots.
+pub fn map_whole_single(base_name: &str, name: &str, readonly: bool) -> Result<Whole> {
+    let super_dev = super_device();
+    let md = skyward_lp::read(&super_dev, 0)?;
+    let devices = block_devices(&md, &super_dev)?;
+    let p = single_partitions(&md).into_iter().find(|p| p.name == base_name).with_context(|| format!("super holds no {base_name}"))?;
+    let device = dm::create(name, &targets(p, &devices), readonly)?;
+    Ok(Whole { name: name.into(), device, size: bytes(p) })
+}
+
 /// Remove a mapping [`map_whole`] made.
 pub fn unmap_whole(whole: &Whole) -> Result<()> {
     dm::remove(&whole.name)

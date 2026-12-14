@@ -148,6 +148,7 @@ backup_until_read = "Güncelleme durumu okunamadığı sürece sistem bölümler
 restore_until_read = "Güncelleme durumu okunamadığı sürece önyükleme ve sistem bölümleri geri yüklenmez."
 other_phone = "Bu yedek başka bir cihaza ({device}) ait ve bu telefona geri yüklenemez."
 resized = "{name} bölümünün boyutu yedek alındığı zamankinden farklı; sistem güncellenmiş olabilir. Yedekteki sistem bölümleri geçerli sisteme geri yüklenemez."
+held = "{name} bölümü telefonun kimliğini ve şebeke ayarlarını tutar; bu recovery ona hiç yazmaz. Geri yüklemeden çıkarın."
 older_android = "Bu yedekteki data bölümü Android {was} sürümünden, bu telefon ise Android {now} çalıştırıyor. Daha eski bir Android bunu okuyamadığı için geri yüklenemez."
 
 [update.standing]

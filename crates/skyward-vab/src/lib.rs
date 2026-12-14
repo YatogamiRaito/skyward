@@ -11,7 +11,7 @@ pub mod snapshots;
 
 pub use partitions::{
     can_remake, check_merge, map_slot, map_whole, mount_one, mount_partitions, mount_point, mount_single, mounted_partitions, release_partitions, release_single,
-    remake, settle, single_bases, slot_bases, slot_names, slot_sizes, snapshots_mapped, start_merge, unmap_slot, unmap_whole, unmount_one,
+    remake, settle, map_whole_single, single_bases, single_sizes, slot_bases, slot_names, slot_sizes, snapshots_mapped, start_merge, unmap_slot, unmap_whole, unmount_one,
     mount_one_single, mounted_single, unmount_one_single, unmount_partitions, Mounted, Mounts, Remade, SlotMaps, Whole,
 };
 pub use snapshots::Merge;

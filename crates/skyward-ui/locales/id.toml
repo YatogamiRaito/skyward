@@ -148,6 +148,7 @@ backup_until_read = "Partisi sistem tidak dicadangkan selama status update tidak
 restore_until_read = "Partisi boot dan partisi sistem tidak dipulihkan selama status update tidak dapat dibaca."
 other_phone = "Cadangan ini berasal dari perangkat lain ({device}) dan tidak dapat dipulihkan ke ponsel ini."
 resized = "Ukuran {name} berbeda dengan saat pencadangan, jadi sistem mungkin sudah diupdate. Partisi sistem dalam cadangan ini tidak dapat dipulihkan ke sistem saat ini."
+held = "{name} menyimpan identitas dan pengaturan jaringan ponsel, dan recovery ini tidak pernah menulisnya. Jangan sertakan dalam pemulihan."
 older_android = "Partisi data dalam cadangan ini berasal dari Android {was}, sedangkan ponsel ini menjalankan Android {now}. Android yang lebih lama tidak dapat membacanya, jadi tidak dapat dipulihkan."
 
 [update.standing]

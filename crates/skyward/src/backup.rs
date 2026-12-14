@@ -180,6 +180,10 @@ pub enum Refusal {
     OtherPhone(String),
     /// This partition in super is not the size it was backed up at.
     Resized(String),
+    /// This partition is one the device's configuration has the recovery
+    /// hold and never write, as the baseband's settings with the phone's
+    /// identity are on the S20 FE.
+    Held(String),
     /// The data partition's files are those of a newer Android than the
     /// phone's system is, which does not read them: the release the backup
     /// was made on, and the phone's.
@@ -193,6 +197,7 @@ impl std::fmt::Display for Refusal {
             Refusal::Update(state) => write!(f, "an update is in flight ({state:?})"),
             Refusal::OtherPhone(device) => write!(f, "the backup was made on {device}"),
             Refusal::Resized(name) => write!(f, "{name} is not the size it was backed up at"),
+            Refusal::Held(name) => write!(f, "{name} is a partition this recovery holds and does not write"),
             Refusal::OlderAndroid { was, now } => write!(f, "the data partition was backed up on Android {was}, and the phone runs Android {now}"),
         }
     }
@@ -364,10 +369,31 @@ fn no_update() -> Result<()> {
     Ok(())
 }
 
+/// The partitions in super, by base name with the bytes each holds: the
+/// slot's, or on a phone without A/B slots, each by its own name.
+fn logical_sizes(slot: Option<Slot>) -> Result<Vec<(String, u64)>> {
+    match slot {
+        Some(slot) => skyward_vab::slot_sizes(slot),
+        None => skyward_vab::single_sizes(),
+    }
+}
+
+/// Map a partition in super whole by its base name, as `as_name` and the
+/// slot's suffix.
+fn map_logical(slot: Option<Slot>, base: &str, as_name: &str, readonly: bool) -> Result<skyward_vab::Whole> {
+    match slot {
+        Some(slot) => skyward_vab::map_whole(slot, base, &format!("{as_name}{}", slot.suffix()), readonly),
+        None => skyward_vab::map_whole_single(base, as_name, readonly),
+    }
+}
+
 fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<PathBuf> {
-    let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+    // A phone without A/B slots keeps its partitions by their names alone,
+    // and has no update snapshots and no second system.
+    let slot = skyward_vab::current_slot()?;
+    let suffix = slot.map_or("", |s| s.suffix());
     let [boot, system, data, media, efs] = t.parts;
-    if system {
+    if system && slot.is_some() {
         no_update()?;
     }
     let skipped = data_skipped(&t.skipped, FORMAT);
@@ -379,9 +405,11 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<Pa
     if boot {
         // The boot partitions are backed up as the installed system's,
         // whose boot set goes back into them first.
-        skyward_systems::install::ensure_installed()?;
+        if slot.is_some() {
+            skyward_systems::install::ensure_installed()?;
+        }
         for name in BOOT {
-            let device = partition(&format!("{name}{}", slot.suffix()));
+            let device = partition(&format!("{name}{suffix}"));
             if device.exists() {
                 let size = skyward_block::size_bytes(&device)?;
                 plan.push((Part::Boot, name.to_string(), Source::Block(device), size));
@@ -390,7 +418,7 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<Pa
     }
     if system {
         // A partition of the slot that holds nothing has nothing to keep.
-        for (base, size) in skyward_vab::slot_sizes(slot)?.into_iter().filter(|(_, size)| *size > 0) {
+        for (base, size) in logical_sizes(slot)?.into_iter().filter(|(_, size)| *size > 0) {
             plan.push((Part::System, base.clone(), Source::Logical(base), size));
         }
     }
@@ -441,7 +469,7 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<Pa
                     copy(&mut from, &mut writer, *size, cancel, &mut telling).with_context(|| format!("back up {name}"))?;
                 }
                 Source::Logical(base) => {
-                    let whole = skyward_vab::map_whole(slot, base, &format!("skyward-backup-{base}{}", slot.suffix()), true)?;
+                    let whole = map_logical(slot, base, &format!("skyward-backup-{base}"), true)?;
                     let copied = File::open(&whole.device)
                         .with_context(|| format!("open {}", whole.device.display()))
                         .and_then(|mut from| copy(&mut from, &mut writer, whole.size, cancel, &mut telling));
@@ -470,7 +498,7 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<Pa
             format: FORMAT,
             device: t.device.clone(),
             made: t.made,
-            slot: slot.suffix().into(),
+            slot: suffix.into(),
             system: t.system.clone(),
             android: t.android.clone(),
             data_key,
@@ -535,21 +563,26 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
     if manifest.device != t.device {
         return Err(Refusal::OtherPhone(manifest.device).into());
     }
-    let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+    let slot = skyward_vab::current_slot()?;
     let mut items: Vec<&Item> = manifest.items.iter().filter(|i| t.parts[index(i.part)]).collect();
     ensure!(!items.is_empty(), "nothing chosen to restore is in the backup");
     items.sort_by_key(|i| RESTORE_ORDER.iter().position(|&p| p == i.part));
     // All that can be seen before anything is written.
     let system = items.iter().any(|i| i.part == Part::System);
-    if system || items.iter().any(|i| i.part == Part::Boot) {
+    if slot.is_some() && (system || items.iter().any(|i| i.part == Part::Boot)) {
         no_update()?;
     }
-    let sizes = if system { skyward_vab::slot_sizes(slot)? } else { Vec::new() };
+    let sizes = if system { logical_sizes(slot)? } else { Vec::new() };
     for item in &items {
         match item.part {
             Part::Boot | Part::Efs => {
                 let device = target(item, slot);
                 ensure!(device.exists(), "the phone has no partition {}", device.display());
+                // A partition the guard holds, as the S20 FE's EFS ones, is
+                // refused before anything is written, not halfway through.
+                if skyward_block::guard::check(&device).is_err() {
+                    return Err(Refusal::Held(item.name.clone()).into());
+                }
                 let size = skyward_block::size_bytes(&device)?;
                 ensure!(size == item.stored.size, "{} holds {size} bytes, and its backup {}", device.display(), item.stored.size);
             }
@@ -595,7 +628,7 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
     // The boot partitions are restored as the installed system's, whose
     // boot set goes back into them first, so that the second system's is
     // not left kept as being there.
-    if items.iter().any(|i| i.part == Part::Boot) {
+    if slot.is_some() && items.iter().any(|i| i.part == Part::Boot) {
         skyward_systems::install::ensure_installed()?;
     }
     // Once anything is written, the restore goes on to its end.
@@ -609,7 +642,7 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
             }
             Part::System => {
                 let mut telling = Telling::new(tell, k, item.stored.size * 2, false);
-                let whole = skyward_vab::map_whole(slot, &item.name, &format!("skyward-restore-{}{}", item.name, slot.suffix()), false)?;
+                let whole = map_logical(slot, &item.name, &format!("skyward-restore-{}", item.name), false)?;
                 let written = write_image(&whole.device, &t.folder, &item.stored, &mut telling);
                 skyward_vab::unmap_whole(&whole)?;
                 written?;
@@ -738,10 +771,10 @@ fn empty_apps_folders(storage: &Path) -> Result<()> {
 }
 
 /// The partition a part of a backup goes back to.
-fn target(item: &Item, slot: Slot) -> PathBuf {
+fn target(item: &Item, slot: Option<Slot>) -> PathBuf {
     match item.part {
         Part::Efs => partition(&item.name),
-        _ => partition(&format!("{}{}", item.name, slot.suffix())),
+        _ => partition(&format!("{}{}", item.name, slot.map_or("", |s| s.suffix()))),
     }
 }
 

@@ -148,6 +148,7 @@ backup_until_read = "Não é feito backup das partições do sistema enquanto o 
 restore_until_read = "As partições de boot e do sistema não são restauradas enquanto o status da atualização não puder ser lido."
 other_phone = "Este backup é de outro dispositivo ({device}) e não pode ser restaurado neste telefone."
 resized = "{name} não tem mais o tamanho que tinha no backup, então o sistema pode ter sido atualizado. As partições do sistema do backup não podem ser restauradas no sistema atual."
+held = "{name} guarda a identidade e as configurações de rede do telefone, e este recovery nunca grava nele. Deixe-o fora da restauração."
 older_android = "A partição data deste backup é do Android {was}, e este telefone usa o Android {now}. Um Android mais antigo não consegue lê-la, então ela não pode ser restaurada."
 
 [update.standing]

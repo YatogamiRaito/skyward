@@ -299,6 +299,7 @@ pub fn backup_refusal(l: Lang, r: &BackupRefusal, restore: bool) -> String {
             .into(),
         BackupRefusal::OtherPhone(device) => refused::other_phone(l, device),
         BackupRefusal::Resized(name) => refused::resized(l, name),
+        BackupRefusal::Held(name) => refused::held(l, name),
         BackupRefusal::OlderAndroid { was, now } => refused::older_android(l, was, now),
     }
 }

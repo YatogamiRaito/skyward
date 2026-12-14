@@ -148,6 +148,7 @@ backup_until_read = "Kopia partycji systemowych nie jest tworzona, gdy nie możn
 restore_until_read = "Partycje rozruchowe i systemowe nie są przywracane, gdy nie można odczytać stanu aktualizacji."
 other_phone = "Ta kopia zapasowa pochodzi z innego urządzenia ({device}) i nie można jej przywrócić na tym telefonie."
 resized = "{name}: rozmiar jest inny niż w chwili tworzenia kopii zapasowej, więc system mógł zostać zaktualizowany. Partycji systemowych z tej kopii nie można przywrócić do bieżącego systemu."
+held = "{name} przechowuje tożsamość telefonu i ustawienia sieci, a ten recovery nigdy do niej nie zapisuje. Pomiń ją przy przywracaniu."
 older_android = "Partycja data w tej kopii pochodzi z Androida {was}, a ten telefon działa na Androidzie {now}. Starszy Android jej nie odczyta, więc nie można jej przywrócić."
 
 [update.standing]

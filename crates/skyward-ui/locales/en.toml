@@ -182,6 +182,7 @@ backup_until_read = "System partitions aren't backed up while the update's statu
 restore_until_read = "The boot and system partitions aren't restored while the update's status can't be read."
 other_phone = "This backup is from another device ({device}) and can't be restored to this phone."
 resized = "{name} isn't the size it was at the backup, so the system may have been updated. The backup's system partitions can't be restored to the current system."
+held = "{name} holds the phone's identity and network settings, and this recovery never writes it. Leave it out of the restore."
 older_android = "This backup's data partition is from Android {was}, and this phone runs Android {now}. An older Android can't read it, so it can't be restored."
 
 # What the update page says of where an update stands, and the line under

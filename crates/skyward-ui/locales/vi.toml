@@ -148,6 +148,7 @@ backup_until_read = "Phân vùng hệ thống không được sao lưu khi chưa
 restore_until_read = "Phân vùng khởi động và phân vùng hệ thống không được khôi phục khi chưa đọc được trạng thái bản cập nhật."
 other_phone = "Bản sao lưu này của một thiết bị khác ({device}) nên không thể khôi phục vào điện thoại này."
 resized = "{name} không còn kích thước như lúc sao lưu, có thể hệ thống đã được cập nhật. Không thể khôi phục các phân vùng hệ thống của bản sao lưu vào hệ thống hiện tại."
+held = "{name} chứa danh tính và cài đặt mạng của điện thoại, và recovery này không bao giờ ghi vào đó. Hãy bỏ nó ra khỏi lần khôi phục."
 older_android = "Phân vùng data của bản sao lưu này thuộc Android {was}, còn điện thoại này chạy Android {now}. Android cũ hơn không đọc được nên không thể khôi phục."
 
 [update.standing]

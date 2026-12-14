@@ -148,6 +148,7 @@ backup_until_read = "无法读取更新状态，暂不备份系统分区。"
 restore_until_read = "无法读取更新状态，暂不恢复启动分区和系统分区。"
 other_phone = "该备份来自其他设备（{device}），无法恢复到本机。"
 resized = "{name} 的大小与备份时不同，系统可能已更新。该备份中的系统分区无法恢复到当前系统。"
+held = "{name} 保存着手机的识别信息和网络设置，本恢复模式从不写入它。请在恢复时不要选择它。"
 older_android = "该备份的 data 分区来自 Android {was}，本机当前为 Android {now}，无法恢复到更低的 Android 版本。"
 
 [update.standing]
