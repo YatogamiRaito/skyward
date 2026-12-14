@@ -932,12 +932,11 @@ fn recovery() -> Result<()> {
             // erasing them, which may take super with them, and undoing
             // shared blocks, which writes to the slot's own.
             let mut programs = cfg.services.clone();
-            // A phone without A/B slots maps its partitions from super some
-            // other way, which is not done yet: the pages start without them
-            // and without what runs from them.
             // A phone without A/B slots has its partitions in super mapped
             // and mounted read-only from its one metadata slot; nothing runs
-            // from them yet.
+            // from them yet. One that will not mount, as a vendor an install
+            // stopped writing, is only logged: the pages come up all the
+            // same, telling of the unfinished install, and can install again.
             if !cfg.device.ab {
                 match skyward_vab::mount_single() {
                     Ok(mounts) => {
