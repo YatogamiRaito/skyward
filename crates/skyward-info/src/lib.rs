@@ -451,6 +451,12 @@ fn battery(root: &Path) -> Result<Option<Battery>> {
             Some("Battery") => {
                 first.get_or_insert(dir);
             }
+            // A supply of no type is a part of the charging circuit, not a
+            // source of power: Samsung's MAX77705 charger and fuel gauge,
+            // its wireless and direct chargers. Their drivers answer from
+            // the chip, the fuel gauge logging an error each time; the
+            // sources (Mains, USB, Wireless) say what is plugged in.
+            Some("Unknown") => {}
             Some(_) => plugged |= online(&dir)?,
             None => {}
         }
@@ -597,6 +603,31 @@ mod tests {
         supply("ucsi-source-psy-soc:qcom,pmic_glink:qcom,ucsi1", &[("online", "0")]);
         supply("wireless", &[("online", "1")]);
         assert!(battery(&supplies).unwrap().expect("a battery").plugged, "on a wireless charger");
+    }
+
+    #[test]
+    fn the_parts_of_the_charging_circuit_are_not_asked_whether_power_is_plugged_in() {
+        // The S20 FE's power supplies in the recovery, its USB cable in.
+        let class = tempfile::tempdir().unwrap();
+        let supplies = class.path().join("power_supply");
+        let supply = |name: &str, files: &[(&str, &str)]| {
+            let dir = supplies.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            for (file, value) in files {
+                fs::write(dir.join(file), format!("{value}\n")).unwrap();
+            }
+        };
+        supply("battery", &[("type", "Battery"), ("status", "Charging"), ("capacity", "80"), ("online", "4")]);
+        supply("ac", &[("type", "Mains"), ("online", "0")]);
+        supply("usb", &[("type", "USB"), ("online", "0")]);
+        supply("max77705-charger", &[("type", "Unknown"), ("online", "1")]);
+        // A folder where the online file would be: reading it fails, as
+        // the fuel gauge's does, and must not be tried.
+        fs::create_dir_all(supplies.join("max77705-fuelgauge/online")).unwrap();
+        supply("max77705-fuelgauge", &[("type", "Unknown")]);
+        assert!(!battery(&supplies).unwrap().expect("a battery").plugged, "the charger chip's own say is not taken");
+        supply("usb", &[("online", "1")]);
+        assert!(battery(&supplies).unwrap().expect("a battery").plugged, "on the USB cable");
     }
 
     #[test]
