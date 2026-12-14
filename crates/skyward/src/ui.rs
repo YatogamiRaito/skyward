@@ -60,6 +60,9 @@ const USB_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the page shows that the work the system asked for is done
 /// before the phone starts the system or powers off.
 const LEAVE_AFTER_MS: u64 = 1500;
+/// The longest the loop waits with the panel dark, and how often it looks
+/// for a drive then.
+const DARK_WAIT_MS: u64 = 10_000;
 
 /// How long after the screen starts a touch panel may still come up; with
 /// none by then, the pages are worked with the keys, their light shown.
@@ -1758,6 +1761,12 @@ impl<'a> Pages<'a> {
             self.port_at = Instant::now();
         }
         let (lit, shown) = self.show(now)?;
+        // The readings follow the panel: a panel lighting again has the
+        // battery read at once, for what it shows.
+        if crate::readings::PANEL_DARK.swap(!lit, std::sync::atomic::Ordering::Relaxed) && lit {
+            self.readings.ask();
+            self.asked = Some(Instant::now());
+        }
         self.wait(sleeper, uevents, now, lit, shown)?;
         let now = monotonic_ms();
         for slept in sleeper.slept() {
@@ -1771,7 +1780,10 @@ impl<'a> Pages<'a> {
             self.asked = Some(Instant::now());
         }
         let mut drive_told = None;
-        if self.drive_at.elapsed().as_secs() >= 1 {
+        // A drive is looked for each second while the panel is lit, and
+        // seldom while it is dark, where nothing shows it.
+        let drive_every = if lit { 1 } else { DARK_WAIT_MS / 1000 };
+        if self.drive_at.elapsed().as_secs() >= drive_every {
             drive_told = look_for_drive(&mut self.plugged, &mut self.seen)?;
             self.drive_at = Instant::now();
         }
@@ -1935,7 +1947,11 @@ impl<'a> Pages<'a> {
         let until_due = self.app.deadline(now).map(|d| d.saturating_sub(now) as i32);
         // A resting panel turns off once its rest is over.
         let rest_left = self.rested_at.map(|at| REST.saturating_sub(at.elapsed()).as_millis() as i32);
-        let timeout = if ahead { 0 } else { until_due.into_iter().chain(rest_left).min().map_or(1000, |t| t.clamp(floor, 1000)) };
+        // Lit, the loop turns at least each second, for the clock; dark,
+        // only as often as a drive is looked for, or when leaving is due.
+        let most = if lit { 1000 } else { DARK_WAIT_MS as i32 };
+        let leave_left = self.leave_at.map(|at| at.saturating_sub(now) as i32);
+        let timeout = if ahead { 0 } else { until_due.into_iter().chain(rest_left).chain(leave_left).min().map_or(most, |t| t.clamp(floor, most)) };
         sleeper.allow(self.may_sleep()?);
         let mut fds = vec![self.inputs.fd(), uevents.fd(), sleeper.fd()];
         if let Some(i) = &self.installer {

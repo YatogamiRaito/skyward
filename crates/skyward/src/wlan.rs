@@ -259,7 +259,8 @@ impl Station {
     fn next(&self) -> Option<Instant> {
         let r = self.running.as_ref()?;
         let poll = matches!(self.state.joined, Some(Joined { stage: Stage::Connected(_), .. })).then(|| r.polled_at + POLL);
-        let count = r.lease.as_ref().map(|_| r.counted.map_or_else(Instant::now, |c| c.at + TRAFFIC));
+        // How fast the network goes is shown only on a lit panel.
+        let count = r.lease.as_ref().filter(|_| !crate::readings::dark()).map(|_| r.counted.map_or_else(Instant::now, |c| c.at + TRAFFIC));
         [r.lease.as_ref().filter(|_| r.asking.is_none()).map(Held::due), r.retry_at, poll, count].into_iter().flatten().min()
     }
 
@@ -588,6 +589,7 @@ impl Station {
         }
         if let Some(r) = &self.running
             && r.lease.is_some()
+            && !crate::readings::dark()
             && r.counted.is_none_or(|c| now >= c.at + TRAFFIC)
         {
             self.count(now);
