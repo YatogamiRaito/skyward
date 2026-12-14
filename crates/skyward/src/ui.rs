@@ -1058,15 +1058,18 @@ fn read_folder(path: &Path) -> Result<Vec<FileRow>> {
 /// are started again from there whenever they end.
 fn read_mounts(services: &[Service]) -> Result<Vec<skyward_ui::app::MountRow>> {
     use skyward_ui::app::MountRow;
-    let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
-    let shown = skyward_vab::mounted_partitions(slot)?;
+    // A phone without A/B slots keeps each partition in super under its own
+    // name, mounted as the recovery starts.
+    let (suffix, shown, props, bases) = match skyward_vab::current_slot()? {
+        Some(slot) => (slot.suffix(), skyward_vab::mounted_partitions(slot)?, skyward_info::installed_props(slot)?, skyward_vab::slot_bases(slot)?),
+        None => ("", skyward_vab::mounted_single()?, skyward_info::installed_props_without_slots()?, skyward_vab::single_bases()?),
+    };
     let holders = skyward_block::mount::holders()?;
-    let props = skyward_info::installed_props(slot)?;
     let services: Vec<&Service> = services.iter().filter(|s| s.runs_on(&props)).collect();
     let mut rows = Vec::new();
-    for base in skyward_vab::slot_bases(slot)? {
+    for base in bases {
         let point = skyward_vab::mount_point(&base);
-        let name = format!("{base}{}", slot.suffix());
+        let name = format!("{base}{suffix}");
         let mounted = shown.iter().find(|m| m.partition == name);
         let mut using = BTreeSet::new();
         if let Some(m) = mounted {
@@ -2904,21 +2907,21 @@ impl Pages<'_> {
             // A partition that will not mount, or is in use, is the
             // page's to report; the recovery carries on.
             Effect::Mount(base) => {
-                let Some(slot) = skyward_vab::current_slot()? else {
-                    self.app.mount_failed(MountFailure { mounting: true, base, detail: NOT_AB.into() });
-                    return Ok(Vec::new());
+                let mounted = match skyward_vab::current_slot()? {
+                    Some(slot) => skyward_vab::mount_one(slot, &base).map(drop),
+                    None => skyward_vab::mount_one_single(&base).map(drop),
                 };
-                if let Err(e) = skyward_vab::mount_one(slot, &base) {
+                if let Err(e) = mounted {
                     self.app.mount_failed(MountFailure { mounting: true, base, detail: format!("{e:#}") });
                 }
                 self.app.set_mounts(self.mounts());
             }
             Effect::Unmount(base) => {
-                let Some(slot) = skyward_vab::current_slot()? else {
-                    self.app.mount_failed(MountFailure { mounting: false, base, detail: NOT_AB.into() });
-                    return Ok(Vec::new());
+                let unmounted = match skyward_vab::current_slot()? {
+                    Some(slot) => skyward_vab::unmount_one(slot, &base),
+                    None => skyward_vab::unmount_one_single(&base),
                 };
-                if let Err(e) = skyward_vab::unmount_one(slot, &base) {
+                if let Err(e) = unmounted {
                     self.app.mount_failed(MountFailure { mounting: false, base, detail: format!("{e:#}") });
                 }
                 self.app.set_mounts(self.mounts());

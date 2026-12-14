@@ -178,6 +178,54 @@ pub fn mount_single() -> Result<Mounts> {
     Ok(mounts)
 }
 
+/// On a phone without A/B slots, the partitions in super that hold data,
+/// by name, in the order super lists them.
+pub fn single_bases() -> Result<Vec<String>> {
+    let md = skyward_lp::read(&super_device(), 0)?;
+    Ok(single_partitions(&md).into_iter().map(|p| p.name.clone()).collect())
+}
+
+/// On a phone without A/B slots, map and mount one partition in super by
+/// its name, read-only, over the mount point of its name; one that already
+/// shows there is taken as it is, and one mapped but not mounted is mapped
+/// afresh, as [`mount_single`] does for them all.
+pub fn mount_one_single(name: &str) -> Result<Mounted> {
+    let super_dev = super_device();
+    let md = skyward_lp::read(&super_dev, 0)?;
+    let devices = block_devices(&md, &super_dev)?;
+    let p = single_partitions(&md).into_iter().find(|p| p.name == name).with_context(|| format!("super holds no {name}"))?;
+    let point = mount_point(name);
+    if let Some(dev) = dm::status(name)? {
+        if let Some(shown) = mount::visible(&point)?.filter(|v| v.device == dev) {
+            let device = Path::new("/dev/block").join(dm_node(name)?);
+            return Ok(Mounted { partition: name.to_string(), device, mount_point: point, filesystem: shown.filesystem });
+        }
+        dm::remove(name)?;
+    }
+    map_and_mount_as(p, &devices, name)
+}
+
+/// On a phone without A/B slots, unmount one partition in super by its name
+/// where its own device is what shows. Its device-mapper device stays, as
+/// [`release_single`] leaves it: an install script that only reads the
+/// installed system finds it at /dev/block/mapper/<name>.
+pub fn unmount_one_single(name: &str) -> Result<()> {
+    let Some(dev) = dm::status(name)? else { return Ok(()) };
+    let point = mount_point(name);
+    if mount::visible(&point)?.is_some_and(|v| v.device == dev) {
+        mount::umount_over(&point)?;
+    }
+    Ok(())
+}
+
+/// On a phone without A/B slots, the partitions in super that are mapped
+/// under their own names and show on their mount points, in the order they
+/// were mapped.
+pub fn mounted_single() -> Result<Vec<Mounted>> {
+    let names = single_bases()?;
+    mounted_where(|name| names.iter().any(|n| n == name).then_some(name))
+}
+
 /// On a phone without A/B slots, unmount the partitions in super before an
 /// install script runs and leave them mapped, read-only: a script that
 /// rewrites super, as Android's updater does, takes the mappings apart
@@ -498,6 +546,13 @@ pub fn unmount_one(slot: Slot, base_name: &str) -> Result<()> {
 /// The slot's partitions that are mapped and show on their mount points, in
 /// the order they were mapped.
 pub fn mounted_partitions(slot: Slot) -> Result<Vec<Mounted>> {
+    mounted_where(|name| name.strip_suffix(slot.suffix()))
+}
+
+/// The device-mapper devices whose names `base_of` takes for a partition,
+/// giving its base name, that show on that base's mount point, in the
+/// order they were mapped.
+fn mounted_where(base_of: impl Fn(&str) -> Option<&str>) -> Result<Vec<Mounted>> {
     let mut found = Vec::new();
     for entry in fs::read_dir("/sys/block").context("read /sys/block")? {
         let entry = entry?;
@@ -506,7 +561,7 @@ pub fn mounted_partitions(slot: Slot) -> Result<Vec<Mounted>> {
         let name_file = entry.path().join("dm/name");
         let name = fs::read_to_string(&name_file).with_context(|| format!("read {}", name_file.display()))?;
         let name = name.trim();
-        let Some(base) = name.strip_suffix(slot.suffix()) else { continue };
+        let Some(base) = base_of(name) else { continue };
         let device = Path::new("/dev/block").join(&node);
         let mount_point = mount_point(base);
         let Some(shown) = mount::visible(&mount_point)? else { continue };
