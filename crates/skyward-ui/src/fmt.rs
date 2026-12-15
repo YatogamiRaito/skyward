@@ -431,6 +431,7 @@ pub fn erase_stop(l: Lang, s: &EraseStop) -> (String, Option<String>) {
         EraseStop::Update(Hold::MergeFailed) => (said(stopped::UPDATE_FAILED), None),
         EraseStop::NotRebuilt => (said(stopped::NOT_REBUILT), None),
         EraseStop::NoCache => (said(stopped::NO_CACHE), None),
+        EraseStop::Battery { level, charging } => (texts::install::refused::battery(l, level, skyward_install::least_charge(*charging)), None),
         EraseStop::Erased => (said(stopped::ERASED), None),
         EraseStop::Closed(why) => (said(stopped::CLOSED), Some(why.clone())),
         EraseStop::Locked(locked) => (stopped::locked(l, before_characters(l, &users(l, locked))), None),
@@ -1536,6 +1537,7 @@ mod tests {
         assert_eq!(erase_stop(HANS, &EraseStop::Failed(Part::Logs, "x".into())), ("清除日志失败。".into(), Some("x".into())));
         assert_eq!(erase_stop(Lang::Hant, &EraseStop::Failed(Part::Logs, "x".into())).0, "清除記錄失敗。");
         assert_eq!(erase_stop(Lang::En, &EraseStop::Failed(Part::Data, "x".into())).0, "Couldn't wipe the data partition.");
+        assert_eq!(erase_stop(Lang::En, &EraseStop::Battery { level: 12, charging: false }).0, "The battery is at 12%. Charge it past 20%, then try again.");
         assert_eq!(erase_stop(Lang::En, &EraseStop::Unready("no mke2fs".into())), ("Nothing was wiped: the factory reset couldn't get ready.".into(), Some("no mke2fs".into())));
         let (what, why) = erase_stop(Lang::En, &EraseStop::Unfinished(Part::Metadata, "x".into()));
         assert!(what.starts_with("The factory reset stopped partway (metadata partition). ") && what.contains("again before you start it"), "{what}");

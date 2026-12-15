@@ -73,6 +73,9 @@ pub enum EraseStop {
     NotRebuilt,
     /// The phone has no cache partition.
     NoCache,
+    /// The battery is at `level`, too low to reset on, with a charger in
+    /// where `charging`.
+    Battery { level: u8, charging: bool },
     /// The data partition is erased already, and holds nothing until the
     /// system makes it afresh.
     Erased,

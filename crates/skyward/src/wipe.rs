@@ -132,6 +132,9 @@ pub enum Refusal {
     NotRebuilt,
     /// The phone has no cache partition.
     NoCache,
+    /// The battery holds too little charge to be sure the reset ends: it is
+    /// at `level`, with a charger in where `charging`.
+    Battery { level: u8, charging: bool },
 }
 
 /// How erasing stopped short.
@@ -184,6 +187,11 @@ pub fn factory_reset(reformat: Option<String>) -> Result<Plan, Stop> {
     let plan = (|| -> Result<Result<Plan, Refusal>> {
         if let Some(hold) = update_hold()? {
             return Ok(Err(Refusal::Update(hold)));
+        }
+        // A reset cut off by a battery that ran out leaves the phone part
+        // erased: the charge is enough first, as for an install.
+        if let Some(skyward_install::Refusal::Battery { level, charging }) = skyward_info::battery_now()?.as_ref().and_then(skyward_install::battery_refusal) {
+            return Ok(Err(Refusal::Battery { level, charging }));
         }
         let data = first(DATA)?;
         let metadata = first(METADATA)?;
@@ -786,29 +794,39 @@ fn give(path: &Path, look: &Look) -> Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(look.mode)).with_context(|| format!("give {} its permissions", path.display()))
 }
 
-/// Make the cache partition afresh as `filesystem`, keeping the recovery's
-/// logs on it as Android's own recovery keeps them: the earlier ones and the
-/// last, each up to [`LOG_KEPT`], back in their folder with the owners,
-/// permissions and labels they had. A partition that no longer mounts has
-/// none to keep.
+/// Make the cache partition afresh as `filesystem`, keeping on it what is
+/// not the user's and outlives a reset, each file back in its folder with
+/// the owner, permissions and label it had: the recovery's logs, as
+/// Android's own recovery keeps them, the earlier ones and the last, each up
+/// to [`LOG_KEPT`]; the mark of an install cut off, which tells the next
+/// start that partitions may be half written; and a kernel update's way
+/// back, whole, which is of the boot partition and not of the data a reset
+/// erases. A partition that no longer mounts has none to keep.
 pub fn remake_cache(entry: &Entry, filesystem: &str) -> Result<()> {
     let at = Path::new(&entry.mount_point);
     let device = PathBuf::from(fstab::device(entry)?);
-    let kept = read_logs(&device, at)?;
+    let kept = read_kept(&device, at)?;
     remake(entry, filesystem)?;
-    let Some((folder, logs)) = kept else { return Ok(()) };
+    if kept.iter().all(|(_, folder)| folder.is_none()) {
+        return Ok(());
+    }
     fs::create_dir_all(at).with_context(|| format!("make {}", at.display()))?;
     // The table's options are for the filesystem it names.
     let options: &[String] = if filesystem == entry.filesystem { &entry.options } else { &[] };
     mount::mount(&device, at, filesystem, options)?;
     let written = (|| -> Result<()> {
-        let dir = at.join(CACHE_LOGS);
-        fs::create_dir(&dir).with_context(|| format!("make {}", dir.display()))?;
-        give(&dir, &folder)?;
-        for log in &logs {
-            let path = dir.join(&log.name);
-            fs::write(&path, &log.data).with_context(|| format!("write {}", path.display()))?;
-            give(&path, &log.look)?;
+        for (name, folder) in &kept {
+            let Some((look, files)) = folder else { continue };
+            let dir = at.join(name);
+            fs::create_dir(&dir).with_context(|| format!("make {}", dir.display()))?;
+            give(&dir, look)?;
+            for file in files {
+                let path = dir.join(&file.name);
+                fs::write(&path, &file.data).with_context(|| format!("write {}", path.display()))?;
+                give(&path, &file.look)?;
+            }
+            let file = fs::File::open(&dir).with_context(|| format!("open {}", dir.display()))?;
+            file.sync_all().with_context(|| format!("sync {}", dir.display()))?;
         }
         Ok(())
     })();
@@ -817,40 +835,62 @@ pub fn remake_cache(entry: &Entry, filesystem: &str) -> Result<()> {
     unmounted
 }
 
-/// The recovery's logs on the cache partition on `device`, read with it
-/// mounted read-only at `at`, and the folder that holds them; nothing where
-/// the partition does not mount or has no such folder.
-fn read_logs(device: &Path, at: &Path) -> Result<Option<(Look, Vec<Log>)>> {
+/// What a folder kept across making the cache partition afresh holds: the
+/// folder's look, and its files.
+type Kept = Option<(Look, Vec<Log>)>;
+
+/// The folders kept on the cache partition on `device`, each by its name
+/// there, read with it mounted read-only at `at`: the recovery's logs, with
+/// the mark of an install cut off among them, and a kernel update's way
+/// back. Nothing in one the partition does not have, and in each where it
+/// does not mount.
+fn read_kept(device: &Path, at: &Path) -> Result<[(&'static str, Kept); 2]> {
+    let mark = Path::new(skyward_install::unfinished::MARK);
+    debug_assert_eq!(mark.parent(), Some(Path::new(CACHE_LOGS)), "the mark is among the logs");
+    let mark = mark.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut kept = [(CACHE_LOGS, None), (crate::kupdate::FOLDER, None)];
     if mount::is_mount_point(at)? {
         mount::umount(at)?;
     }
     fs::create_dir_all(at).with_context(|| format!("make {}", at.display()))?;
     if let Err(e) = mount::mount_ro(device, at) {
         skyward_sys::kmsg(&format!("{} does not mount, so it keeps no logs: {e:#}", device.display()))?;
-        return Ok(None);
+        return Ok(kept);
     }
-    let read = (|| -> Result<Option<(Look, Vec<Log>)>> {
-        let dir = at.join(CACHE_LOGS);
-        if !dir.is_dir() {
-            return Ok(None);
+    let read = (|| -> Result<()> {
+        kept[0].1 = read_folder(&at.join(CACHE_LOGS), |name| name.starts_with("last_") || name == "log" || name == mark, Some(LOG_KEPT))?;
+        kept[1].1 = read_folder(&at.join(crate::kupdate::FOLDER), |_| true, None)?;
+        if kept[1].1.is_some() {
+            skyward_sys::kmsg("a kernel update's way back is kept on the cache partition made afresh")?;
         }
-        let mut logs = Vec::new();
-        for path in contents(&dir)? {
-            let name = path.file_name().with_context(|| format!("{} has no name", path.display()))?.to_owned();
-            let text = name.to_string_lossy();
-            if !(text.starts_with("last_") || text == "log") || !path.is_file() {
-                continue;
-            }
-            let mut data = fs::read(&path).with_context(|| format!("read {}", path.display()))?;
-            data.truncate(LOG_KEPT);
-            logs.push(Log { name: PathBuf::from(name), data, look: look(&path)? });
-        }
-        Ok(Some((look(&dir)?, logs)))
+        Ok(())
     })();
     let unmounted = mount::umount(at);
-    let read = read?;
+    read?;
     unmounted?;
-    Ok(read)
+    Ok(kept)
+}
+
+/// The files of the folder `dir` whose names `keep` takes, each up to
+/// `most` bytes where that is given, and the folder's look; nothing where
+/// there is no such folder.
+fn read_folder(dir: &Path, keep: impl Fn(&str) -> bool, most: Option<usize>) -> Result<Kept> {
+    if !dir.is_dir() {
+        return Ok(None);
+    }
+    let mut files = Vec::new();
+    for path in contents(dir)? {
+        let name = path.file_name().with_context(|| format!("{} has no name", path.display()))?.to_owned();
+        if !keep(&name.to_string_lossy()) || !path.is_file() {
+            continue;
+        }
+        let mut data = fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+        if let Some(most) = most {
+            data.truncate(most);
+        }
+        files.push(Log { name: PathBuf::from(name), data, look: look(&path)? });
+    }
+    Ok(Some((look(dir)?, files)))
 }
 
 /// What erasing tells the screen.
@@ -1180,6 +1220,11 @@ mod tests {
         std::os::unix::fs::chown(logs.join("last_log.1"), Some(1000), Some(2001)).unwrap();
         fs::write(logs.join("log"), b"this one").unwrap();
         fs::write(logs.join("command"), b"--wipe_data").unwrap();
+        fs::write(at.join(skyward_install::unfinished::MARK), b"what=sideload").unwrap();
+        let way_back = at.join(crate::kupdate::FOLDER);
+        fs::create_dir(&way_back).unwrap();
+        fs::write(way_back.join(crate::kupdate::BACKUP), vec![b'b'; LOG_KEPT + 1000]).unwrap();
+        fs::write(way_back.join("pending"), b"release=4.19").unwrap();
         fs::write(at.join("stray"), b"cached").unwrap();
         let labelled = label(&logs.join("last_log.1")).unwrap();
         mount::umount(&at).unwrap();
@@ -1199,6 +1244,10 @@ mod tests {
             assert_eq!(fs::read(logs.join("last_kmsg")).unwrap().len(), LOG_KEPT, "each up to the most kept");
             assert_eq!(fs::read(logs.join("last_log.1")).unwrap(), b"an earlier log");
             assert_eq!(fs::read(logs.join("log")).unwrap(), b"this one");
+            assert_eq!(fs::read(at.join(skyward_install::unfinished::MARK)).unwrap(), b"what=sideload", "the mark of an install cut off is kept");
+            let way_back = at.join(crate::kupdate::FOLDER);
+            assert_eq!(fs::read(way_back.join(crate::kupdate::BACKUP)).unwrap().len(), LOG_KEPT + 1000, "a kernel's way back is kept whole");
+            assert_eq!(fs::read(way_back.join("pending")).unwrap(), b"release=4.19");
             let earlier = fs::metadata(logs.join("last_log.1")).unwrap();
             assert_eq!((earlier.uid(), earlier.gid(), earlier.mode() & 0o7777), (1000, 2001, 0o640));
             let folder = fs::metadata(&logs).unwrap();

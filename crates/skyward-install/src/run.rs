@@ -1006,6 +1006,11 @@ fn lines(from: impl Read, mut each: impl FnMut(&str) -> io::Result<()>) -> io::R
 /// system, and neither while an update is in flight, whose partitions
 /// they are.
 fn flash_image(ctx: &mut Context, image: &Image, file_name: Option<&str>) -> Result<Done> {
+    // A boot or recovery partition left half written by a battery that ran
+    // out does not start: the charge is enough first, as for a package.
+    if let Some(refusal) = short_of_charge(ctx.origin)? {
+        return Ok(Done::Decided(Outcome::Refused(refusal)));
+    }
     let dir = Path::new(skyward_block::BY_NAME);
     let slot = skyward_vab::current_slot()?;
     let (all, state) = match slot {
