@@ -182,10 +182,6 @@ fn failed(step: Step) -> impl FnOnce(anyhow::Error) -> Stop {
     move |e| Stop::Failed(step, e)
 }
 
-fn unfinished(step: Step) -> impl FnOnce(anyhow::Error) -> Stop {
-    move |e| Stop::Unfinished(step, e)
-}
-
 /// What a factory reset erases on this phone, once it is known that it
 /// can.
 pub struct Plan {
@@ -195,6 +191,9 @@ pub struct Plan {
     /// The filesystem each partition is made afresh as, where the system
     /// asked for one.
     reformat: Option<String>,
+    /// The phone's configuration has the reset make sure of all it needs
+    /// first (`[wipe] careful_reset`).
+    careful: bool,
 }
 
 /// Find what a factory reset erases: the data partition, the cache
@@ -209,19 +208,25 @@ pub fn factory_reset(reformat: Option<String>) -> Result<Plan, Stop> {
         if let Some(hold) = update_hold()? {
             return Ok(Err(Refusal::Update(hold)));
         }
+        let configured = device_wipe();
         // A reset cut off by a battery that ran out leaves the phone part
-        // erased: the charge is enough first, as for an install.
-        if let Some(skyward_install::Refusal::Battery { level, charging }) = skyward_info::battery_now()?.as_ref().and_then(skyward_install::battery_refusal) {
+        // erased: on a phone configured to, the charge is enough first, as
+        // for an install.
+        if configured.careful_reset
+            && let Some(skyward_install::Refusal::Battery { level, charging }) = skyward_info::battery_now()?.as_ref().and_then(skyward_install::battery_refusal)
+        {
             return Ok(Err(Refusal::Battery { level, charging }));
         }
         let data = first(DATA)?;
         let metadata = first(METADATA)?;
-        let Some(reformat) = reformat_of(&data, &metadata, reformat) else { return Ok(Err(Refusal::NotRebuilt)) };
-        Ok(Ok(Plan { data, cache: cache()?, metadata, reformat }))
+        let Some(reformat) = reformat_of(&data, &metadata, reformat, configured.data_made_here) else { return Ok(Err(Refusal::NotRebuilt)) };
+        Ok(Ok(Plan { data, cache: cache()?, metadata, reformat, careful: configured.careful_reset }))
     })();
     match plan {
         Ok(Ok(plan)) => {
-            plan.ready().map_err(Stop::Unready)?;
+            if plan.careful {
+                plan.ready().map_err(Stop::Unready)?;
+            }
             Ok(plan)
         }
         Ok(Err(refusal)) => Err(Stop::Refused(refusal)),
@@ -236,15 +241,23 @@ pub fn factory_reset(reformat: Option<String>) -> Result<Plan, Stop> {
 /// names, as Android's own recovery always makes it, files encrypted one by
 /// one as the system then sets up, and one encrypted whole encrypted in
 /// place under a new key, its old one going with /metadata
-/// ([`skyward_crypto::encryption::made_here`]). None where it cannot be: a
-/// key left behind would be mapped over a filesystem made without it.
-fn reformat_of(data: &Entry, metadata: &Entry, asked: Option<String>) -> Option<Option<String>> {
+/// ([`skyward_crypto::encryption::made_here`]), where `whole_here`, the
+/// phone's configuration, says so. None where it cannot be: a key left
+/// behind would be mapped over a filesystem made without it.
+fn reformat_of(data: &Entry, metadata: &Entry, asked: Option<String>, whole_here: bool) -> Option<Option<String>> {
+    let remade = whole_here.then(|| Path::new(&metadata.mount_point));
     match asked {
         Some(filesystem) => Some(Some(filesystem)),
         None if skyward_crypto::encryption::made_afresh(data) => Some(None),
-        None if skyward_crypto::encryption::made_here(data, Path::new(&metadata.mount_point)) => Some(Some(data.filesystem.clone())),
+        None if skyward_crypto::encryption::made_here(data, remade) => Some(Some(data.filesystem.clone())),
         None => None,
     }
+}
+
+/// What the phone's configuration says of erasing; what a phone that says
+/// nothing has, where it cannot be read.
+fn device_wipe() -> skyward_config::Wipe {
+    skyward_config::DeviceConfig::load(Path::new("/").join(skyward_config::ramdisk::CONFIG)).map(|c| c.wipe).unwrap_or_default()
 }
 
 /// The update that keeps the data partition from being erased, if one does,
@@ -313,33 +326,38 @@ impl Plan {
         // partition and /metadata: the installed system's goes back into
         // the boot partitions first, while /metadata still tells where it
         // is kept. One that does not mount keeps track of none.
+        // A careful reset tells what stops it before it erases from what
+        // stops it after; any other stops as a reset always has.
+        let careful = self.careful;
+        let before = move |e: anyhow::Error| if careful { Stop::Unready(e) } else { Stop::Failed(Step::Data, e) };
+        let after = move |step: Step| move |e: anyhow::Error| if careful { Stop::Unfinished(step, e) } else { Stop::Failed(step, e) };
         let metadata = Path::new(METADATA);
-        if mount::is_mount_point(metadata).map_err(Stop::Unready)? {
-            skyward_systems::install::ensure_installed().map_err(Stop::Unready)?;
+        if mount::is_mount_point(metadata).map_err(before)? {
+            skyward_systems::install::ensure_installed().map_err(before)?;
         }
-        release_data().map_err(Stop::Unready)?;
+        release_data().map_err(before)?;
         // /metadata lets go too before anything is erased: found held only
         // once the data partition was gone, it would keep the old key.
-        if mount::is_mount_point(metadata).map_err(Stop::Unready)? {
-            mount::umount(metadata).map_err(Stop::Unready)?;
+        if careful && mount::is_mount_point(metadata).map_err(before)? {
+            mount::umount(metadata).map_err(before)?;
         }
-        let device = fstab::device(&self.data).map_err(Stop::Unready)?;
+        let device = fstab::device(&self.data).map_err(before)?;
         // From here on the phone is part erased until every part is done.
         match &self.reformat {
             Some(filesystem) => erase::make(Path::new(&device), filesystem, &self.data.extras, casefolds(&self.data)),
             None => erase::discard(Path::new(&device)),
         }
-        .map_err(unfinished(Step::Data))?;
+        .map_err(after(Step::Data))?;
         // Only the data partition takes the filesystem asked for, as in
         // Android's own recovery: the cache partition and /metadata are made
         // as the phone's table has them, which its first stage mounts them
         // as, and which a kernel update mounts the cache partition as.
         if let Some(cache) = &self.cache {
             tell(Event::At(Step::Cache));
-            remake_cache(cache, &cache.filesystem).map_err(unfinished(Step::Cache))?;
+            remake_cache(cache, &cache.filesystem).map_err(after(Step::Cache))?;
         }
         tell(Event::At(Step::Metadata));
-        remake(&self.metadata, &self.metadata.filesystem).map_err(unfinished(Step::Metadata))?;
+        remake(&self.metadata, &self.metadata.filesystem).map_err(after(Step::Metadata))?;
         if !keep_memtag_mode {
             bcb::forget_memtag_mode(&bcb::misc()).map_err(failed(Step::Metadata))?;
         }
@@ -851,9 +869,7 @@ fn casefolds(entry: &Entry) -> bool {
         };
         props.ok()?.get(CASEFOLD).map(|v| yes(v))
     };
-    let configured = || -> Option<bool> {
-        skyward_config::DeviceConfig::load(Path::new("/").join(skyward_config::ramdisk::CONFIG)).ok()?.wipe.data_casefold
-    };
+    let configured = || device_wipe().data_casefold;
     let (folds, said_by) = match skyward_sys::prop(CASEFOLD) {
         Some(v) => (yes(&v), "the recovery's properties"),
         None => match installed() {
@@ -1048,11 +1064,19 @@ fn give(path: &Path, look: &Look) -> Result<()> {
 /// to [`LOG_KEPT`]; the mark of an install cut off, which tells the next
 /// start that partitions may be half written; and a kernel update's way
 /// back, whole, which is of the boot partition and not of the data a reset
-/// erases. A partition that no longer mounts has none to keep.
+/// erases, these two only on a phone whose configuration asks for a
+/// careful reset (`[wipe] careful_reset`). A partition that no longer
+/// mounts has none to keep.
 pub fn remake_cache(entry: &Entry, filesystem: &str) -> Result<()> {
+    remake_cache_keeping(entry, filesystem, device_wipe().careful_reset)
+}
+
+/// [`remake_cache`], keeping a kernel update's way back and the mark of an
+/// install cut off where `all`.
+fn remake_cache_keeping(entry: &Entry, filesystem: &str, all: bool) -> Result<()> {
     let at = Path::new(&entry.mount_point);
     let device = PathBuf::from(fstab::device(entry)?);
-    let kept = read_kept(&device, at)?;
+    let kept = read_kept(&device, at, all)?;
     remake(entry, filesystem)?;
     if kept.iter().all(|(_, folder)| folder.is_none()) {
         return Ok(());
@@ -1089,9 +1113,9 @@ type Kept = Option<(Look, Vec<Log>)>;
 /// The folders kept on the cache partition on `device`, each by its name
 /// there, read with it mounted read-only at `at`: the recovery's logs, with
 /// the mark of an install cut off among them, and a kernel update's way
-/// back. Nothing in one the partition does not have, and in each where it
-/// does not mount.
-fn read_kept(device: &Path, at: &Path) -> Result<[(&'static str, Kept); 2]> {
+/// back, these two only where `all`. Nothing in one the partition does not
+/// have, and in each where it does not mount.
+fn read_kept(device: &Path, at: &Path, all: bool) -> Result<[(&'static str, Kept); 2]> {
     let mark = Path::new(skyward_install::unfinished::MARK);
     debug_assert_eq!(mark.parent(), Some(Path::new(CACHE_LOGS)), "the mark is among the logs");
     let mark = mark.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1105,8 +1129,10 @@ fn read_kept(device: &Path, at: &Path) -> Result<[(&'static str, Kept); 2]> {
         return Ok(kept);
     }
     let read = (|| -> Result<()> {
-        kept[0].1 = read_folder(&at.join(CACHE_LOGS), |name| name.starts_with("last_") || name == "log" || name == mark, Some(LOG_KEPT))?;
-        kept[1].1 = read_folder(&at.join(crate::kupdate::FOLDER), |_| true, None)?;
+        kept[0].1 = read_folder(&at.join(CACHE_LOGS), |name| name.starts_with("last_") || name == "log" || (all && name == mark), Some(LOG_KEPT))?;
+        if all {
+            kept[1].1 = read_folder(&at.join(crate::kupdate::FOLDER), |_| true, None)?;
+        }
         if kept[1].1.is_some() {
             skyward_sys::kmsg("a kernel update's way back is kept on the cache partition made afresh")?;
         }
@@ -1261,9 +1287,10 @@ mod tests {
         // and its key goes with /metadata, made afresh after it.
         let (data, metadata) = (of_r8q(DATA), of_r8q(METADATA));
         assert!(data.extra("keydirectory").is_some_and(|dir| dir.starts_with("/metadata/")), "{data:?}");
-        assert_eq!(reformat_of(&data, &metadata, None), Some(Some("f2fs".to_string())));
-        assert_eq!(reformat_of(&data, &metadata, None), reformat_of(&data, &metadata, Some("f2fs".into())));
-        let plan = Plan { data, cache: None, metadata, reformat: Some("f2fs".into()) };
+        assert_eq!(reformat_of(&data, &metadata, None, true), Some(Some("f2fs".to_string())));
+        assert_eq!(reformat_of(&data, &metadata, None, true), reformat_of(&data, &metadata, Some("f2fs".into()), true));
+        assert_eq!(reformat_of(&data, &metadata, None, false), None, "refused, as before, where the configuration does not say");
+        let plan = Plan { data, cache: None, metadata, reformat: Some("f2fs".into()), careful: true };
         assert_eq!(plan.steps(), [Step::Data, Step::Metadata], "/metadata is made afresh after the data partition");
     }
 
@@ -1272,11 +1299,11 @@ mod tests {
         let mut data = of_r8q(DATA);
         let mut metadata = of_r8q(METADATA);
         metadata.mount_point = "/metadata_other".into();
-        assert_eq!(reformat_of(&data, &metadata, None), None, "its key is not where the reset makes a partition afresh");
+        assert_eq!(reformat_of(&data, &metadata, None, true), None, "its key is not where the reset makes a partition afresh");
         data.extras.retain(|e| !e.starts_with("keydirectory="));
         data.extras.push("metadata_encryption=aes-256-xts".into());
-        assert_eq!(reformat_of(&data, &of_r8q(METADATA), None), None, "encrypted whole, its key's place not said");
-        assert_eq!(reformat_of(&data, &of_r8q(METADATA), Some("ext4".into())), Some(Some("ext4".to_string())), "the system's own ask stands");
+        assert_eq!(reformat_of(&data, &of_r8q(METADATA), None, true), None, "encrypted whole, its key's place not said");
+        assert_eq!(reformat_of(&data, &of_r8q(METADATA), Some("ext4".into()), false), Some(Some("ext4".to_string())), "the system's own ask stands");
     }
 
     #[test]
@@ -1513,14 +1540,29 @@ mod tests {
     #[test]
     fn on_the_phone_the_cache_partition_is_made_afresh_with_the_recoverys_logs_kept() {
         let cache = cache_with_logs("cache");
-        remake_cache(&cache.entry, "ext4").unwrap();
+        remake_cache_keeping(&cache.entry, "ext4", true).unwrap();
         cache.holds_the_logs_alone("ext4");
     }
 
     #[test]
     fn on_the_phone_the_cache_partition_made_afresh_as_another_filesystem_keeps_the_logs() {
         let cache = cache_with_logs("cache-f2fs");
-        remake_cache(&cache.entry, "f2fs").unwrap();
+        remake_cache_keeping(&cache.entry, "f2fs", true).unwrap();
         cache.holds_the_logs_alone("f2fs");
+    }
+
+    #[test]
+    fn on_the_phone_a_cache_partition_made_afresh_without_care_keeps_the_logs_alone() {
+        let cache = cache_with_logs("cache-plain");
+        remake_cache_keeping(&cache.entry, "ext4", false).unwrap();
+        let at = PathBuf::from(&cache.entry.mount_point);
+        mount::mount(Path::new(&cache.device), &at, "ext4", &[]).unwrap();
+        assert!(!at.join(skyward_install::unfinished::MARK).exists() && !at.join(crate::kupdate::FOLDER).exists(), "as it always has");
+        assert!(at.join(CACHE_LOGS).join("log").exists());
+        mount::umount(&at).unwrap();
+        drop(cache.held);
+        let detached = std::process::Command::new("/system/bin/losetup").args(["-d", &cache.device]).status().unwrap();
+        assert!(detached.success());
+        fs::remove_dir_all(&cache.root).unwrap();
     }
 }

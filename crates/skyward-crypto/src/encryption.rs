@@ -80,7 +80,9 @@ pub fn made_afresh(entry: &Entry) -> bool {
 /// encrypted one by one as the system then sets up. `remade` is where the
 /// partition a factory reset makes afresh after it is mounted, /metadata,
 /// which Android's own recovery, and Samsung's, erases after the data
-/// partition.
+/// partition, on a phone whose configuration has a data partition
+/// encrypted whole made here (`[wipe] data_made_here`); none on any other,
+/// and one encrypted whole is refused there.
 ///
 /// One the system encrypts whole is made here too, where its key is kept
 /// there (`keydirectory`; `metadata_encryption` names only the cipher,
@@ -96,16 +98,17 @@ pub fn made_afresh(entry: &Entry) -> bool {
 /// partition was first encrypted: Samsung's own table for it had no
 /// `keydirectory`, and the system it now runs, which has one, encrypted the
 /// filesystem OrangeFox had made in place as it first started.
-pub fn made_here(entry: &Entry, remade: &Path) -> bool {
+pub fn made_here(entry: &Entry, remade: Option<&Path>) -> bool {
     if made_afresh(entry) {
         return false;
     }
-    match entry.extra("keydirectory") {
-        Some(dir) => {
+    match (entry.extra("keydirectory"), remade) {
+        (Some(dir), Some(remade)) => {
             let dir = Path::new(dir);
             dir.starts_with(remade) && dir.components().all(|c| c != std::path::Component::ParentDir)
         }
-        None => entry.extra("metadata_encryption").is_none(),
+        (Some(_), None) => false,
+        (None, _) => entry.extra("metadata_encryption").is_none(),
     }
 }
 
@@ -146,7 +149,7 @@ mod tests {
 
     #[test]
     fn a_data_partition_the_system_does_not_make_afresh_is_made_in_the_recovery_unless_its_key_outlives_it() {
-        let remade = Path::new(METADATA);
+        let remade = Some(Path::new(METADATA));
         // The Galaxy S20 FE: not formattable, and encrypted whole under the
         // default cipher, its key in /metadata, which the reset makes afresh.
         let s20fe = entry("latemount,wait,check,fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized,fscompress,keydirectory=/metadata/vold/metadata_encryption,quota,reservedsize=128M,checkpoint=fs");
@@ -159,6 +162,10 @@ mod tests {
         assert!(made_afresh(&formattable) && !made_here(&formattable, remade), "the system makes it afresh");
         let whole_no_key = entry("fileencryption=aes-256-xts,metadata_encryption=aes-256-xts");
         assert!(!made_afresh(&whole_no_key) && !made_here(&whole_no_key, remade), "refused: encrypted whole, its key's place not said");
+        // A phone whose configuration does not say so, as every Xiaomi one:
+        // encrypted whole is refused as before, files only made here as before.
+        assert!(!made_here(&s20fe, None) && !made_here(&named_cipher, None), "refused where the configuration does not say");
+        assert!(made_here(&files_only, None) && made_afresh(&formattable));
         for elsewhere in ["/persist/vold/metadata_encryption", "/metadata2/vold", "/metadata/../persist/vold", "metadata/vold"] {
             let kept_elsewhere = entry(&format!("fileencryption=aes-256-xts,keydirectory={elsewhere}"));
             assert!(!made_here(&kept_elsewhere, remade), "refused: the key in {elsewhere} outlives the reset");
@@ -171,7 +178,8 @@ mod tests {
         let of = |at: &str| table.iter().find(|e| e.mount_point == at).unwrap_or_else(|| panic!("no {at}"));
         let (data, metadata) = (of("/data"), of(METADATA));
         assert_eq!(key_dir(data).unwrap(), Path::new("/metadata/vold/metadata_encryption/key"));
-        assert!(!made_afresh(data) && made_here(data, Path::new(&metadata.mount_point)), "{data:?}");
+        assert!(!made_afresh(data) && made_here(data, Some(Path::new(&metadata.mount_point))), "{data:?}");
+        assert!(!made_here(data, None), "only where its configuration says so");
     }
 
     #[test]
