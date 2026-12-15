@@ -15,8 +15,6 @@ ab_glyph_rasterizer = "0.1.10"
 # The plain letter under one that carries a mark, which is how the
 # keyboard's Latin letters type a title the search looks for.
 deunicode = "1.6.2"
-# A remembered network's name and key are kept in the settings as hex.
-hex = { workspace = true }
 # A word's letters made small or capital as its language makes them: a
 # Turkish I, dotted and dotless, is not English's.
 icu_casemap = "2.4.0"
