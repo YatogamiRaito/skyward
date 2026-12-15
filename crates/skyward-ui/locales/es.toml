@@ -562,7 +562,7 @@ save_to = "Guardar en"
 temporary = "Carpeta temporal"
 temporary_note = "/skyward/run/logs, que adb pull copia a una computadora"
 folder = "Carpeta Skyward/logs"
-note = "Cada exportación va a una carpeta con el nombre del momento en que se hizo, junto con device.txt, que indica el modelo, la versión del sistema y cómo arrancó el teléfono. Al reiniciar, la carpeta temporal se vacía."
+note = "Cada exportación va a una carpeta con el nombre del momento en que se hizo, junto con device.txt, que indica el modelo, la versión del sistema y cómo arrancó el teléfono. Al reiniciar, la carpeta temporal se vacía. Se quitan los números de serie, el IMEI, las direcciones MAC y los nombres de red."
 export = "Exportar"
 
 [screenshot]

@@ -552,7 +552,7 @@ save_to = "Simpan ke"
 temporary = "Folder sementara"
 temporary_note = "/skyward/run/logs, yang dapat disalin ke komputer dengan adb pull"
 folder = "Folder Skyward/logs"
-note = "Setiap ekspor disimpan di folder yang dinamai menurut waktu pembuatannya, bersama device.txt yang memuat model, versi sistem, dan keadaan booting. Mulai ulang mengosongkan folder sementara."
+note = "Setiap ekspor disimpan di folder yang dinamai menurut waktu pembuatannya, bersama device.txt yang memuat model, versi sistem, dan keadaan booting. Mulai ulang mengosongkan folder sementara. Nomor seri, IMEI, alamat MAC, dan nama jaringan dihapus."
 export = "Ekspor"
 
 [screenshot]

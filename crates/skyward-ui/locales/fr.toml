@@ -562,7 +562,7 @@ save_to = "Enregistrer dans"
 temporary = "Dossier temporaire"
 temporary_note = "/skyward/run/logs, à copier sur un ordinateur avec adb pull"
 folder = "Dossier Skyward/logs"
-note = "Chaque export va dans un dossier nommé d’après sa date et son heure, avec device.txt, qui indique le modèle, la version du système et l’état du démarrage. Un redémarrage vide le dossier temporaire."
+note = "Chaque export va dans un dossier nommé d’après sa date et son heure, avec device.txt, qui indique le modèle, la version du système et l’état du démarrage. Un redémarrage vide le dossier temporaire. Les numéros de série, l'IMEI, les adresses MAC et les noms de réseau sont retirés."
 export = "Exporter"
 
 [screenshot]

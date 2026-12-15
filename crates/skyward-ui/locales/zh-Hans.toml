@@ -552,7 +552,7 @@ save_to = "保存到"
 temporary = "临时文件夹"
 temporary_note = "/skyward/run/logs，可通过 adb pull 导出到电脑"
 folder = "Skyward/logs 文件夹"
-note = "每次导出保存在以导出时间命名的文件夹中，并附带 device.txt，其中包含机型、系统版本和启动状态。重启后将清空临时文件夹。"
+note = "每次导出保存在以导出时间命名的文件夹中，并附带 device.txt，其中包含机型、系统版本和启动状态。重启后将清空临时文件夹。序列号、IMEI、MAC 地址和网络名称会被去除。"
 export = "导出"
 
 [screenshot]

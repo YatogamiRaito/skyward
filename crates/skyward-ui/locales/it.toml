@@ -562,7 +562,7 @@ save_to = "Salva in"
 temporary = "Cartella temporanea"
 temporary_note = "/skyward/run/logs, che adb pull copia su un computer"
 folder = "Cartella Skyward/logs"
-note = "Ogni esportazione va in una cartella che prende il nome dal momento in cui è stata fatta, insieme a device.txt, che riporta il modello, la versione del sistema e lo stato dell'avvio. Un riavvio svuota la cartella temporanea."
+note = "Ogni esportazione va in una cartella che prende il nome dal momento in cui è stata fatta, insieme a device.txt, che riporta il modello, la versione del sistema e lo stato dell'avvio. Un riavvio svuota la cartella temporanea. Numeri di serie, IMEI, indirizzi MAC e nomi di rete vengono rimossi."
 export = "Esporta"
 
 [screenshot]

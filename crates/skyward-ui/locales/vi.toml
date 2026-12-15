@@ -557,7 +557,7 @@ save_to = "Lưu vào"
 temporary = "Thư mục tạm"
 temporary_note = "/skyward/run/logs, dùng adb pull để chép sang máy tính"
 folder = "Thư mục Skyward/logs"
-note = "Mỗi lần xuất nằm trong một thư mục đặt tên theo thời điểm xuất, kèm tệp device.txt ghi kiểu máy, phiên bản hệ thống và trạng thái khởi động. Khởi động lại sẽ làm trống thư mục tạm."
+note = "Mỗi lần xuất nằm trong một thư mục đặt tên theo thời điểm xuất, kèm tệp device.txt ghi kiểu máy, phiên bản hệ thống và trạng thái khởi động. Khởi động lại sẽ làm trống thư mục tạm. Số sê-ri, IMEI, địa chỉ MAC và tên mạng được loại bỏ."
 export = "Xuất"
 
 [screenshot]
