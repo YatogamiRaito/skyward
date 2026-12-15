@@ -145,10 +145,21 @@ pub enum Stop {
     Locked(Vec<u32>),
     /// Erasing this part went wrong.
     Failed(Step, anyhow::Error),
+    /// A factory reset found, before it erased anything, that what it needs
+    /// is not all here or did not let go: nothing was erased.
+    Unready(anyhow::Error),
+    /// A factory reset went wrong at this part once it had begun to erase:
+    /// the phone is left part erased, and may not start until it is reset
+    /// again.
+    Unfinished(Step, anyhow::Error),
 }
 
 fn failed(step: Step) -> impl FnOnce(anyhow::Error) -> Stop {
     move |e| Stop::Failed(step, e)
+}
+
+fn unfinished(step: Step) -> impl FnOnce(anyhow::Error) -> Stop {
+    move |e| Stop::Unfinished(step, e)
 }
 
 /// What a factory reset erases on this phone, once it is known that it
@@ -180,7 +191,10 @@ pub fn factory_reset(reformat: Option<String>) -> Result<Plan, Stop> {
         Ok(Ok(Plan { data, cache: cache()?, metadata, reformat }))
     })();
     match plan {
-        Ok(Ok(plan)) => Ok(plan),
+        Ok(Ok(plan)) => {
+            plan.ready().map_err(Stop::Unready)?;
+            Ok(plan)
+        }
         Ok(Err(refusal)) => Err(Stop::Refused(refusal)),
         Err(e) => Err(Stop::Failed(Step::Data, e)),
     }
@@ -228,7 +242,30 @@ impl Plan {
         std::iter::once(Step::Data).chain(cache).chain(std::iter::once(Step::Metadata)).collect()
     }
 
-    /// Erase each part, telling `tell` of each as it begins. The programs
+    /// Find, before anything is erased, each partition the reset makes
+    /// afresh, and the program that makes its filesystem. One found missing
+    /// only after the data partition was made afresh would leave the phone
+    /// part erased: on a phone that encrypts it whole, the old key left in
+    /// /metadata would be mapped over the new filesystem, and the phone
+    /// would not start.
+    fn ready(&self) -> Result<()> {
+        fstab::device(&self.data)?;
+        if let Some(filesystem) = &self.reformat {
+            erase::ready(filesystem)?;
+        }
+        if let Some(cache) = &self.cache {
+            fstab::device(cache)?;
+            erase::ready(&cache.filesystem)?;
+        }
+        fstab::device(&self.metadata)?;
+        erase::ready(&self.metadata.filesystem)
+    }
+
+    /// Erase each part, telling `tell` of each as it begins. Nothing is
+    /// erased until the data partition and /metadata have both let go, so
+    /// a reset that cannot begin stops with nothing erased
+    /// ([`Stop::Unready`]), and one that goes wrong after it has begun says
+    /// the phone is left part erased ([`Stop::Unfinished`]). The programs
     /// holding the data partition end and the partition is closed; then it
     /// is discarded whole, and the system makes it afresh the next time it
     /// starts, under a new key where it encrypts it. Where the system asked
@@ -247,26 +284,33 @@ impl Plan {
         // partition and /metadata: the installed system's goes back into
         // the boot partitions first, while /metadata still tells where it
         // is kept. One that does not mount keeps track of none.
-        if mount::is_mount_point(Path::new(METADATA)).map_err(failed(Step::Data))? {
-            skyward_systems::install::ensure_installed().map_err(failed(Step::Data))?;
+        let metadata = Path::new(METADATA);
+        if mount::is_mount_point(metadata).map_err(Stop::Unready)? {
+            skyward_systems::install::ensure_installed().map_err(Stop::Unready)?;
         }
-        release_data().map_err(failed(Step::Data))?;
-        let device = fstab::device(&self.data).map_err(failed(Step::Data))?;
+        release_data().map_err(Stop::Unready)?;
+        // /metadata lets go too before anything is erased: found held only
+        // once the data partition was gone, it would keep the old key.
+        if mount::is_mount_point(metadata).map_err(Stop::Unready)? {
+            mount::umount(metadata).map_err(Stop::Unready)?;
+        }
+        let device = fstab::device(&self.data).map_err(Stop::Unready)?;
+        // From here on the phone is part erased until every part is done.
         match &self.reformat {
             Some(filesystem) => erase::make(Path::new(&device), filesystem, &self.data.extras, casefolds(&self.data)),
             None => erase::discard(Path::new(&device)),
         }
-        .map_err(failed(Step::Data))?;
+        .map_err(unfinished(Step::Data))?;
         // Only the data partition takes the filesystem asked for, as in
         // Android's own recovery: the cache partition and /metadata are made
         // as the phone's table has them, which its first stage mounts them
         // as, and which a kernel update mounts the cache partition as.
         if let Some(cache) = &self.cache {
             tell(Event::At(Step::Cache));
-            remake_cache(cache, &cache.filesystem).map_err(failed(Step::Cache))?;
+            remake_cache(cache, &cache.filesystem).map_err(unfinished(Step::Cache))?;
         }
         tell(Event::At(Step::Metadata));
-        remake(&self.metadata, &self.metadata.filesystem).map_err(failed(Step::Metadata))?;
+        remake(&self.metadata, &self.metadata.filesystem).map_err(unfinished(Step::Metadata))?;
         if !keep_memtag_mode {
             bcb::forget_memtag_mode(&bcb::misc()).map_err(failed(Step::Metadata))?;
         }
@@ -866,6 +910,8 @@ pub fn said(stop: &Stop) -> String {
         Stop::Closed(why) => format!("the data partition did not open: {why}"),
         Stop::Locked(users) => format!("the own files of users {users:?} are locked"),
         Stop::Failed(step, e) => format!("{step:?} failed: {e:#}"),
+        Stop::Unready(e) => format!("not begun, nothing erased: {e:#}"),
+        Stop::Unfinished(step, e) => format!("{step:?} failed with the reset begun, the phone left part erased: {e:#}"),
     }
 }
 

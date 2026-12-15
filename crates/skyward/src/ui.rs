@@ -758,6 +758,8 @@ fn erase_stop(stop: wipe::Stop) -> EraseStop {
         wipe::Stop::Closed(why) => EraseStop::Closed(why),
         wipe::Stop::Locked(users) => EraseStop::Locked(users),
         wipe::Stop::Failed(step, e) => EraseStop::Failed(part(step), format!("{e:#}")),
+        wipe::Stop::Unready(e) => EraseStop::Unready(format!("{e:#}")),
+        wipe::Stop::Unfinished(step, e) => EraseStop::Unfinished(part(step), format!("{e:#}")),
     }
 }
 
