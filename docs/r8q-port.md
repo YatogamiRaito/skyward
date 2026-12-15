@@ -1,13 +1,17 @@
-# Skyward → Galaxy S20 FE (r8q, SM-G780G) port plan
+# Skyward → Galaxy S20 FE (r8q, SM-G780G) port log
 
-Status: **draft, no code changes yet.** Prepared on 2026-12-10 by reading only: the Skyward source, the raphael port,
+This is the port's working log, kept as it was written step by step: a "local, uncommitted" mark below is from the
+day a step was made, and every step marked done is in the code now. Since then the port has also taken Skyward
+installing packages over USB and the WLAN, the WLAN brought up from memory, and backups without A/B slots; the
+device file [`devices/r8q.toml`](../devices/r8q.toml) says what each setting was measured from.
+
+Planned on 2026-12-10 by reading only: the Skyward source, the raphael port,
 the TeamWin r8q tree, read-only adb queries on the phone (vendor/bootloader `G780GXXSHEYJ1`, kernel
 `4.19.325-cip137` `d4f3e5d1e72c`) and the APK of the phone's `S20FEUpdates` app. Nothing was written to the phone.
 
 The raw phone dumps are kept outside this repository because they contain the device's serial number.
 
-- Fork: `YatogamiRaito/skyward`, local branch `r8q`. Base: upstream `v0.5.2` (`f1a8297`).
-- Draft device file: [`devices/r8q.toml`](../devices/r8q.toml)
+- Base when the port began: upstream `v0.5.2` (`f1a8297`).
 
 ## 1. How Skyward fits this device
 

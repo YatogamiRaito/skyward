@@ -127,8 +127,7 @@ permissive = ["recovery", "adbd", "su", "kernel"]
 #              uses kernel force-feedback events; needs a code change (K10).
 #   [stock]:   skyward-pack stock only reads Xiaomi payload.bin; the Samsung recovery.img is given by hand.
 
-# measured (2026-12-13, by hand in the recovery, all in memory; D:\s20fe\analiz, "Wi-Fi: r8q'da WLAN
-# açıldı"). The driver (qca_cld, QCA6390 on PCIe) is built into the kernel, so there is nothing to load.
+# measured (2026-12-13, by hand in the recovery, all in memory). The driver (qca_cld, QCA6390 on PCIe) is built into the kernel, so there is nothing to load.
 # Its firmware (qca6390/amss20.bin, regdb.bin, bdwlan.elf, m3.bin) the kernel hands to ueventd, which
 # reads it from /vendor/firmware/, so nothing is placed. In order:
 # - apnhlos, where the phone's table mounts it (/vendor/firmware_mnt), and "1" to /dev/ipa: the network
