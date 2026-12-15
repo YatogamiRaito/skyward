@@ -324,7 +324,7 @@ mod tests {
         let open = saved(b"Cafe", Security::Open, "");
         assert_eq!(open.clone().to_keep(false, false), Some(open), "a network with no password keeps no secret");
         assert_eq!(kept.clone().to_keep(true, false), Some(kept.clone()), "joined with what was kept, it is kept as it was");
-        let back = SavedNetworks::read(&self::kept(&[kept.clone()]).text()).unwrap();
+        let back = SavedNetworks::read(&self::kept(std::slice::from_ref(&kept)).text()).unwrap();
         assert_eq!(back.all(), [kept], "the key goes round through the file");
     }
 
