@@ -1,5 +1,5 @@
 use crate::app::{
-    BackupRefusal, Data, EraseStop, FileKind, FileRow, ItemEnd, MountFailure, Part, PartKind, PartStop, Place, Source, TermEnd, BACKUP_PARTS,
+    BackupRefusal, Data, EraseStop, FileKind, FileRow, Held, ItemEnd, MountFailure, Part, PartKind, PartStop, Place, Source, TermEnd, BACKUP_PARTS,
     TIME_ZONES,
 };
 use crate::lang::{Lang, Text};
@@ -9,7 +9,7 @@ pub use jiff::tz::TimeZone;
 use jiff::Timestamp;
 use skyward_info::{Battery, Charge, Cpu, PatchLevel, Storage};
 use skyward_install::ota::Trouble;
-use skyward_install::{Failure, ImageKind, Place as FlashPlace, Ramdisk, Refusal, Target as FlashTarget};
+use skyward_install::{Candidate as FlashCandidate, Failure, ImageKind, Place as FlashPlace, Ramdisk, Refusal, Target as FlashTarget};
 use skyward_net::download::Failure as DownloadFailure;
 use skyward_net::reach::Reach;
 use skyward_net::release::Unanswered;
@@ -301,7 +301,14 @@ pub fn backup_refusal(l: Lang, r: &BackupRefusal, restore: bool) -> String {
         BackupRefusal::Resized(name) => refused::resized(l, name),
         BackupRefusal::Held(name) => refused::held(l, name),
         BackupRefusal::OlderAndroid { was, now } => refused::older_android(l, was, now),
+        BackupRefusal::LowCharge { level, charging } => low_charge(l, *level, *charging),
     }
+}
+
+/// A battery too low to write the phone's partitions on: how low it is, and
+/// how far to charge it.
+pub fn low_charge(l: Lang, level: u8, charging: bool) -> String {
+    texts::install::refused::battery(l, level, skyward_install::least_charge(charging))
 }
 
 /// What the update page says of an update standing so, and the line under
@@ -367,6 +374,11 @@ pub fn part(l: Lang, p: Part) -> &'static str {
         Part::Art => texts::wipe::part::ART,
         Part::Logs => texts::wipe::part::LOGS,
         Part::Updates => texts::wipe::part::UPDATES,
+        Part::Modules => texts::wipe::part::MODULES,
+        Part::Systems => texts::wipe::part::SYSTEMS,
+        Part::Apps => texts::wipe::part::APPS,
+        Part::Settings => texts::wipe::part::SETTINGS,
+        Part::Storage => texts::wipe::part::STORAGE,
     })
 }
 
@@ -431,6 +443,7 @@ pub fn erase_stop(l: Lang, s: &EraseStop) -> (String, Option<String>) {
         EraseStop::Update(Hold::MergeFailed) => (said(stopped::UPDATE_FAILED), None),
         EraseStop::NotRebuilt => (said(stopped::NOT_REBUILT), None),
         EraseStop::NoCache => (said(stopped::NO_CACHE), None),
+        EraseStop::Battery { level, charging } => (texts::install::refused::battery(l, level, skyward_install::least_charge(*charging)), None),
         EraseStop::Erased => (said(stopped::ERASED), None),
         EraseStop::Closed(why) => (said(stopped::CLOSED), Some(why.clone())),
         EraseStop::Locked(locked) => (stopped::locked(l, before_characters(l, &users(l, locked))), None),
@@ -446,9 +459,16 @@ pub fn erase_stop(l: Lang, s: &EraseStop) -> (String, Option<String>) {
                 Part::Art => failed::ART,
                 Part::Logs => failed::LOGS,
                 Part::Updates => failed::UPDATES,
+                Part::Modules => failed::MODULES,
+                Part::Systems => failed::SYSTEMS,
+                Part::Apps => failed::APPS,
+                Part::Settings => failed::SETTINGS,
+                Part::Storage => failed::STORAGE,
             });
             (what, Some(why.clone()))
         }
+        EraseStop::Unready(why) => (said(stopped::UNREADY), Some(why.clone())),
+        EraseStop::Unfinished(p, why) => (stopped::unfinished(l, part(l, *p)), Some(why.clone())),
     }
 }
 
@@ -764,6 +784,19 @@ pub fn parts(l: Lang, held: &[bool; 5]) -> String {
     list(l, BACKUP_PARTS.iter().zip(held).filter(|&(_, &on)| on).map(|(name, _)| l.pick(*name)))
 }
 
+/// A backup found, as its row in the list of backups tells it: what it is
+/// called over when it was made, the parts it holds, the bytes it takes
+/// and `place`, where it is; one called nothing has when it was made in
+/// its name's place.
+pub fn backup_row(l: Lang, held: &Held, place: &str, zone: &TimeZone) -> (String, String) {
+    let made = datetime(l, held.made, zone);
+    let holds = format!("{} · {} · {place}", parts(l, &held.parts), bytes(held.size));
+    match &held.name {
+        Some(name) => (name.clone(), format!("{made} · {holds}")),
+        None => (made, holds),
+    }
+}
+
 /// What an image is, and what it holds.
 pub fn image_kind(l: Lang, kind: ImageKind) -> (&'static str, String) {
     use texts::image::{self, holds};
@@ -798,6 +831,24 @@ pub fn partition_role(l: Lang, partition: &FlashTarget) -> &'static str {
         (FlashPlace::Slotted, "vbmeta_system") => role::VBMETA_SYSTEM,
         (FlashPlace::Slotted, "vbmeta_vendor") => role::VBMETA_VENDOR,
         (FlashPlace::Slotted, _) => role::PARTITION,
+    })
+}
+
+/// The room a partition has for an image: `96.0MB`, and for a logical
+/// partition, which is made as large as its image, `最大 1.6GB`.
+pub fn partition_room(l: Lang, partition: &FlashCandidate) -> String {
+    let size = bytes(partition.capacity);
+    match partition.target.place {
+        FlashPlace::Logical => texts::flash::up_to(l, &size),
+        FlashPlace::Slotted | FlashPlace::Single => size,
+    }
+}
+
+/// Why an image does not fit in a partition.
+pub fn partition_short(l: Lang, partition: &FlashTarget) -> &'static str {
+    l.pick(match partition.place {
+        FlashPlace::Logical => texts::flash::NO_ROOM,
+        FlashPlace::Slotted | FlashPlace::Single => texts::flash::TOO_SMALL,
     })
 }
 
@@ -844,13 +895,14 @@ pub fn refusal(l: Lang, r: &Refusal, codename: &str, source: Source, zone: &Time
         (Refusal::NotAb(kind), true) => refused::not_ab_send(l, kind),
         (Refusal::NotAb(kind), false) => refused::not_ab_choose(l, kind),
         (Refusal::OtherDevice(devices), _) => refused::other_device(l, devices, codename),
+        (Refusal::OtherSkyward(device), _) => refused::other_skyward(l, device, codename),
         (Refusal::OtherSerial, _) => said(refused::OTHER_SERIAL),
         (Refusal::Incremental, true) => said(refused::INCREMENTAL_SEND),
         (Refusal::Incremental, false) => said(refused::INCREMENTAL_CHOOSE),
         (Refusal::Older { package, installed }, _) => refused::older(l, date(l, *package, zone), date(l, *installed, zone)),
         (Refusal::OlderPatch { package, installed }, _) => refused::older_patch(l, package, installed),
         (Refusal::NoPartition, _) => said(refused::NO_PARTITION),
-        (Refusal::Battery { level, charging }, _) => refused::battery(l, level, skyward_install::least_charge(*charging)),
+        (Refusal::Battery { level, charging }, _) => low_charge(l, *level, *charging),
         (Refusal::Pending(state), _) => refused::pending(l, snapshot(l, state)),
         (Refusal::OldHost, _) => said(refused::OLD_HOST),
         (Refusal::Unsigned, _) => said(refused::UNSIGNED),
@@ -1265,6 +1317,25 @@ mod tests {
     }
 
     #[test]
+    fn a_backup_is_listed_by_its_name_and_one_with_none_by_when_it_was_made() {
+        let held = |name: Option<&str>| Held {
+            made: 1_792_348_260,
+            name: name.map(String::from),
+            note: Some("rooted".into()),
+            size: 6_200_000_000,
+            parts: [true, true, false, false, true],
+            device: "ishtar".into(),
+            system: None,
+            slot: None,
+            left_out: Vec::new(),
+        };
+        let holds = "启动分区、系统分区、基带与 EFS · 6.2GB · 内部存储";
+        assert_eq!(backup_row(HANS, &held(None), "内部存储", china()), ("2026年10月19日 02:31".into(), holds.into()));
+        let called = backup_row(HANS, &held(Some("升级前")), "内部存储", china());
+        assert_eq!(called, ("升级前".into(), format!("2026年10月19日 02:31 · {holds}")), "when it was made is still told");
+    }
+
+    #[test]
     fn screen_off_times() {
         let labels = |l| crate::app::SCREEN_OFF.iter().map(|&ms| screen_off(l, ms)).collect::<Vec<String>>();
         assert_eq!(labels(HANS), ["15 秒", "30 秒", "1 分钟", "2 分钟", "5 分钟", "10 分钟", "永不"]);
@@ -1534,6 +1605,12 @@ mod tests {
         assert_eq!(erase_stop(HANS, &EraseStop::Failed(Part::Logs, "x".into())), ("清除日志失败。".into(), Some("x".into())));
         assert_eq!(erase_stop(Lang::Hant, &EraseStop::Failed(Part::Logs, "x".into())).0, "清除記錄失敗。");
         assert_eq!(erase_stop(Lang::En, &EraseStop::Failed(Part::Data, "x".into())).0, "Couldn't wipe the data partition.");
+        assert_eq!(erase_stop(Lang::En, &EraseStop::Battery { level: 12, charging: false }).0, "The battery is at 12%. Charge it past 20%, then try again.");
+        assert_eq!(erase_stop(Lang::En, &EraseStop::Unready("no mke2fs".into())), ("Nothing was wiped: the factory reset couldn't get ready.".into(), Some("no mke2fs".into())));
+        let (what, why) = erase_stop(Lang::En, &EraseStop::Unfinished(Part::Metadata, "x".into()));
+        assert!(what.starts_with("The factory reset stopped partway (metadata partition). ") && what.contains("again before you start it"), "{what}");
+        assert_eq!(why.as_deref(), Some("x"));
+        assert!(erase_stop(HANS, &EraseStop::Unfinished(Part::Data, "x".into())).0.starts_with("恢复出厂设置中途停止（data 分区）。"));
         assert_eq!(erase_stop(Lang::En, &EraseStop::Failed(Part::AppData, "x".into())).0, "Couldn't wipe app data.");
     }
 

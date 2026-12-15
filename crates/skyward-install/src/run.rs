@@ -887,7 +887,7 @@ fn phone(slot: Slot) -> Result<Phone> {
 
 /// Why there is too little charge to install, if there is.
 fn battery() -> Result<Option<Refusal>> {
-    Ok(skyward_info::battery_now()?.as_ref().and_then(crate::battery_refusal))
+    Ok(crate::low_charge_now()?.map(|low| Refusal::Battery { level: low.level, charging: low.charging }))
 }
 
 /// A line update_engine wrote that matters here.
@@ -998,31 +998,54 @@ fn lines(from: impl Read, mut each: impl FnMut(&str) -> io::Result<()>) -> io::R
     }
 }
 
+/// The phone this recovery is packed for, by the codename in the device
+/// configuration its own ramdisk carries.
+fn own_codename() -> Result<String> {
+    let path = Path::new("/").join(skyward_config::ramdisk::CONFIG);
+    let config = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    skyward_config::codename(&config).with_context(|| format!("read {}", path.display()))
+}
+
 /// Write the image being served to the partition the screen picks among
-/// those it can go to; `file_name` is the name of its file, where it is
-/// one on the phone. A partition the phone has in each slot is written as
-/// it lies. A logical one is first made as large as the image, and super
-/// is written whole, both once the recovery has moved off the installed
-/// system, and neither while an update is in flight, whose partitions
-/// they are.
+/// those it can go to, each of which it is told the room of; `file_name`
+/// is the name of its file, where it is one on the phone. A partition the
+/// phone has in each slot is written as it lies. A logical one is first
+/// made as large as the image, and super is written whole, both once the
+/// recovery has moved off the installed system, and neither while an
+/// update is in flight, whose partitions they are. Nothing is written on
+/// too little charge, as with a package, and Skyward packed for another
+/// phone goes nowhere.
 fn flash_image(ctx: &mut Context, image: &Image, file_name: Option<&str>) -> Result<Done> {
+    if let Some(refusal) = short_of_charge(ctx.origin)? {
+        return Ok(Done::Decided(Outcome::Refused(refusal)));
+    }
+    if matches!(image.kind, ImageKind::Boot { .. }) {
+        let mut package = BufReader::with_capacity(1 << 20, File::open(fuse::PACKAGE).context("open the package")?);
+        let own = own_codename()?;
+        if let Some(named) = crate::upgrade::made_for(&mut image::Expanded::new(&mut package, &image.layout))?
+            && named != own
+        {
+            return Ok(Done::Decided(Outcome::Refused(Refusal::OtherSkyward(named))));
+        }
+    }
     let dir = Path::new(skyward_block::BY_NAME);
     let slot = skyward_vab::current_slot()?;
-    let (all, state) = match slot {
+    let (all, state, rooms) = match slot {
         Some(slot) => {
             // A super that does not read lists no partition to write into.
-            let logical = skyward_vab::slot_names(slot).unwrap_or_else(|e| {
+            let rooms = skyward_vab::slot_rooms(slot).unwrap_or_else(|e| {
                 let _ = kmsg(&format!("install: super lists no logical partitions: {e:#}"));
                 Vec::new()
             });
-            (image::targets(image.kind, file_name.map(image::named), dir, &logical)?, skyward_vab::snapshot_state()?)
+            let logical: Vec<String> = rooms.iter().map(|(name, _)| name.clone()).collect();
+            (image::targets(image.kind, file_name.map(image::named), dir, &logical)?, skyward_vab::snapshot_state()?, rooms)
         }
         // A phone without A/B slots has no update in flight to wait for, and
         // takes an image only into a partition a kernel or a recovery goes.
-        None => (image::targets_without_slots(image.kind, file_name.map(image::named), dir)?, SnapshotState::None),
+        None => (image::targets_without_slots(image.kind, file_name.map(image::named), dir)?, SnapshotState::None, Vec::new()),
     };
-    let partitions: Vec<Target> = all.iter().filter(|t| state == SnapshotState::None || t.place == Place::Slotted).cloned().collect();
-    if partitions.is_empty() {
+    let offered: Vec<Target> = all.iter().filter(|t| state == SnapshotState::None || t.place == Place::Slotted).cloned().collect();
+    if offered.is_empty() {
         let refusal = match image.kind {
             _ if !all.is_empty() => Refusal::Pending(state),
             ImageKind::Other => Refusal::Unknown,
@@ -1031,6 +1054,9 @@ fn flash_image(ctx: &mut Context, image: &Image, file_name: Option<&str>) -> Res
         return Ok(Done::Decided(Outcome::Refused(refusal)));
     }
     let layout = &image.layout;
+    let mut file = BufReader::with_capacity(1 << 20, File::open(fuse::PACKAGE).context("open the package")?);
+    let needs = image::needs(&mut image::Expanded::new(&mut file, layout), image.kind, layout)?;
+    let partitions = image::candidates(offered, needs, dir, |device| skyward_block::size_bytes(device), &rooms)?;
     ctx.send(Event::Image { kind: image.kind, size: layout.size, partitions: partitions.clone() });
     let (partition, slots) = match ctx.commands.recv() {
         Ok(Command::Flash { partition, slots }) => (partition, slots),
@@ -1038,8 +1064,7 @@ fn flash_image(ctx: &mut Context, image: &Image, file_name: Option<&str>) -> Res
         Ok(other) => bail!("an image waiting for its partition was told {other:?}"),
     };
     ctx.underway();
-    let target = partitions.iter().find(|t| t.name == partition).with_context(|| format!("{partition} is not among {partitions:?}"))?;
-    let mut file = BufReader::with_capacity(1 << 20, File::open(fuse::PACKAGE).context("open the package")?);
+    let target = &partitions.iter().find(|c| c.target.name == partition).with_context(|| format!("{partition} is not among {partitions:?}"))?.target;
     match target.place {
         Place::Slotted => {
             ensure!(!slots.is_empty(), "no slot chosen for {partition}");
