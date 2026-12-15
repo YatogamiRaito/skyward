@@ -33,6 +33,8 @@ pub enum Switch {
     Wlan,
     /// Show the password typed rather than a dot for each character.
     ShowPassword,
+    /// Keep the network a password is typed for once it is joined.
+    RememberWlan,
     /// Keep the time zone the installed system is set to.
     SystemTimeZone,
     /// Leave the backups in internal storage when it is wiped.

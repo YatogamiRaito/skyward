@@ -3077,8 +3077,27 @@ pub fn wlan(cx: &Ctx) -> Frame {
     Frame::new(t, fit(c, t, y), out, l.pick(texts::page::WLAN), top)
 }
 
+/// The switches under a password typed for a network protected as
+/// `security`: one that shows it, and one that keeps the network once it
+/// is joined, with a note of what is kept and where.
+fn password_switches(c: &mut Canvas, t: &Theme, f: &Fonts, s: &State, security: Security, y: f32, out: &mut Vec<Hit>) -> f32 {
+    let l = s.lang;
+    let rows = [
+        Row::new(l.pick(texts::wlan::SHOW_PASSWORD)).trail(Trail::Switch(s.show_password)),
+        Row::new(l.pick(texts::wlan::REMEMBER)).trail(Trail::Switch(s.remember_wlan)),
+    ];
+    let list = widgets::list(c, t, f, y, &rows);
+    out.extend(hits(&list.rows, &[Action::Toggle(Switch::ShowPassword), Action::Toggle(Switch::RememberWlan)]));
+    if !s.remember_wlan {
+        return list.bottom;
+    }
+    // WPA3 alone takes the password itself; WPA2 is kept by its key.
+    let note = if security == Security::Sae { texts::wlan::REMEMBER_NOTE_WPA3 } else { texts::wlan::REMEMBER_NOTE };
+    widgets::footnote(c, t, f, list.bottom, l.pick(note))
+}
+
 /// The password of the network chosen: its name, what is typed, a switch
-/// to show it, and the keyboard.
+/// to show it, one to keep the network, and the keyboard.
 pub fn wlan_password(cx: &Ctx) -> Frame {
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
     let network = s.joining.as_ref().expect("the password page is for a network");
@@ -3088,9 +3107,7 @@ pub fn wlan_password(cx: &Ctx) -> Frame {
     let y = widgets::section_first(&mut c, t, f, top, &network.name);
     let field = widgets::text_field(&mut c, t, f, y, &s.password, !s.show_password);
     out.push(Hit { rect: field.text.rect, action: Action::Caret });
-    let show =
-        widgets::list(&mut c, t, f, field.bottom + t.m.card_gap, &[Row::new(l.pick(texts::wlan::SHOW_PASSWORD)).trail(Trail::Switch(s.show_password))]);
-    out.extend(hits(&show.rows, &[Action::Toggle(Switch::ShowPassword)]));
+    password_switches(&mut c, t, f, s, network.security, field.bottom + t.m.card_gap, &mut out);
     keyboard_hits(&mut c, t, f, s, l.pick(texts::wlan::CONNECT), &mut out);
     Frame { caret: Some(field.caret), fields: vec![(Action::Caret, field.text)], ..Frame::new(t, c, out, l.pick(texts::wlan::ENTER_PASSWORD), top) }
 }
@@ -3122,9 +3139,7 @@ pub fn wlan_add(cx: &Ctx) -> Frame {
         if a.field == Field::Password {
             caret = password.caret;
         }
-        let rows = [Row::new(l.pick(texts::wlan::SHOW_PASSWORD)).trail(Trail::Switch(s.show_password))];
-        let show = widgets::list(&mut c, t, f, password.bottom + m.card_gap, &rows);
-        out.extend(hits(&show.rows, &[Action::Toggle(Switch::ShowPassword)]));
+        password_switches(&mut c, t, f, s, a.security, password.bottom + m.card_gap, &mut out);
     }
     out.extend(fields.iter().map(|(action, text)| Hit { rect: text.rect, action: *action }));
     keyboard_hits(&mut c, t, f, s, l.pick(texts::wlan::CONNECT), &mut out);

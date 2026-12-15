@@ -2658,7 +2658,7 @@ impl Pages<'_> {
     fn wlan_told(&mut self, now: u64) -> Result<()> {
         if let Some(said) = self.wlan.as_ref().map(wlan::Worker::told) {
             for network in said.joined {
-                skyward_sys::kmsg(&format!("joined {}, which is kept", network.name()))?;
+                skyward_sys::kmsg(&format!("joined {}", network.name()))?;
                 self.app.wlan_joined(network);
             }
             // With no network chosen, the pages ask for one kept to be

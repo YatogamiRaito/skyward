@@ -80,6 +80,7 @@ impl App {
                     Switch::Signature => &mut self.state.check_signature,
                     Switch::KeepRecovery => &mut self.state.keep_recovery,
                     Switch::ShowPassword => &mut self.state.show_password,
+                    Switch::RememberWlan => &mut self.state.remember_wlan,
                     Switch::KeepBackups => &mut self.state.keep_backups,
                     Switch::KeepSystems => &mut self.state.keep_systems,
                     Switch::Wlan | Switch::SystemTimeZone => unreachable!("the switch is turned above"),
@@ -565,6 +566,7 @@ impl App {
                 self.state.adding = Some(Adding { name: Line::default(), security: Security::Open, field: Field::Name, choosing: false });
                 self.state.password.clear();
                 self.state.show_password = false;
+                self.state.remember_wlan = false;
                 self.state.layer = Layer::Letters;
                 self.open(Screen::WlanAdd);
             }

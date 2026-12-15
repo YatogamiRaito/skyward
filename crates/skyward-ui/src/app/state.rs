@@ -263,6 +263,9 @@ pub struct State {
     /// network, and whether it shows.
     pub password: Line,
     pub show_password: bool,
+    /// The network a password is typed for is kept once it is joined: off
+    /// as each of those pages opens.
+    pub remember_wlan: bool,
     /// The phone maker's update server is known, and the update page asks
     /// it.
     pub update_server: bool,
@@ -392,6 +395,7 @@ impl Default for State {
             adding: None,
             password: Line::default(),
             show_password: false,
+            remember_wlan: false,
             update_server: false,
             check: Check::Idle,
             have: Have::Nothing,
