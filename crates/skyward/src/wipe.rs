@@ -125,9 +125,10 @@ impl Step {
 pub enum Refusal {
     /// An update the system has still to finish.
     Update(Hold),
-    /// The system does not make an emptied data partition afresh: the
-    /// phone's table does not call it formattable, or has it encrypted
-    /// whole and does not say where its key is kept.
+    /// The system does not make an emptied data partition afresh, the
+    /// phone's table not calling it formattable, and it is not made here
+    /// either: the table has it encrypted whole and does not say where its
+    /// key is kept, or keeps the key where a factory reset leaves it.
     NotRebuilt,
     /// The phone has no cache partition.
     NoCache,
@@ -174,23 +175,32 @@ pub fn factory_reset(reformat: Option<String>) -> Result<Plan, Stop> {
             return Ok(Err(Refusal::Update(hold)));
         }
         let data = first(DATA)?;
-        // A data partition the system does not make afresh as it starts is
-        // made afresh here, as Android's own recovery always makes it: as
-        // the phone's table says it is to be, files encrypted one by one
-        // as the system then sets up. One encrypted whole is refused: the
-        // system would map its key over a filesystem made without it.
-        let reformat = match reformat {
-            Some(filesystem) => Some(filesystem),
-            None if skyward_crypto::encryption::made_afresh(&data) => None,
-            None if skyward_crypto::encryption::made_here(&data) => Some(data.filesystem.clone()),
-            None => return Ok(Err(Refusal::NotRebuilt)),
-        };
-        Ok(Ok(Plan { data, cache: cache()?, metadata: first(METADATA)?, reformat }))
+        let metadata = first(METADATA)?;
+        let Some(reformat) = reformat_of(&data, &metadata, reformat) else { return Ok(Err(Refusal::NotRebuilt)) };
+        Ok(Ok(Plan { data, cache: cache()?, metadata, reformat }))
     })();
     match plan {
         Ok(Ok(plan)) => Ok(plan),
         Ok(Err(refusal)) => Err(Stop::Refused(refusal)),
         Err(e) => Err(Stop::Failed(Step::Data, e)),
+    }
+}
+
+/// How a factory reset makes the data partition `data` afresh, /metadata
+/// being `metadata`: as the filesystem `asked` where the system asked for
+/// one; not at all, the partition only emptied, where the system makes it
+/// afresh as it starts; otherwise here, as the filesystem the phone's table
+/// names, as Android's own recovery always makes it, files encrypted one by
+/// one as the system then sets up, and one encrypted whole encrypted in
+/// place under a new key, its old one going with /metadata
+/// ([`skyward_crypto::encryption::made_here`]). None where it cannot be: a
+/// key left behind would be mapped over a filesystem made without it.
+fn reformat_of(data: &Entry, metadata: &Entry, asked: Option<String>) -> Option<Option<String>> {
+    match asked {
+        Some(filesystem) => Some(Some(filesystem)),
+        None if skyward_crypto::encryption::made_afresh(data) => Some(None),
+        None if skyward_crypto::encryption::made_here(data, Path::new(&metadata.mount_point)) => Some(Some(data.filesystem.clone())),
+        None => None,
     }
 }
 
@@ -225,9 +235,12 @@ impl Plan {
     /// for a filesystem, or does not make the partition afresh itself, the
     /// data partition is made afresh here instead, as Android's own
     /// recovery makes it, on the partition itself, which a system that
-    /// encrypts it whole encrypts again as it next starts; the cache
-    /// partition and /metadata are made as the phone's table has them. Unless `keep_memtag_mode`, the memory
-    /// tagging asked of the bootloader is forgotten too.
+    /// encrypts it whole encrypts in place as it next starts, under a new
+    /// key: the old one is in /metadata, made afresh after it, as Android's
+    /// own recovery and Samsung's make it. The cache partition and
+    /// /metadata are made as the phone's table has them. Unless
+    /// `keep_memtag_mode`, the memory tagging asked of the bootloader is
+    /// forgotten too.
     pub fn carry_out(self, keep_memtag_mode: bool, tell: &mut dyn FnMut(Event)) -> Result<(), Stop> {
         tell(Event::At(Step::Data));
         // The second system's boot set, and what keeps it, go with the data
@@ -897,6 +910,38 @@ mod tests {
         let removed = unsafe { libc::ioctl(dir.as_raw_fd(), REMOVE_KEY as libc::Ioctl, arg.as_mut_ptr()) };
         assert_eq!(removed, 0, "remove the key: {}", std::io::Error::last_os_error());
         assert_eq!(&arg[40..44], &[0; 4], "no file kept the key in use");
+    }
+
+    /// The Galaxy S20 FE's own table, as the recovery carries it.
+    const R8Q_TABLE: &str = include_str!("../../../devices/r8q.recovery.fstab");
+
+    fn of_r8q(mount_point: &str) -> Entry {
+        fstab::entries(R8Q_TABLE).into_iter().find(|e| e.mount_point == mount_point).unwrap()
+    }
+
+    #[test]
+    fn a_factory_reset_makes_the_galaxy_s20_fes_data_partition_here_as_the_system_asks_one_made() {
+        // Not formattable and encrypted whole, its key in /metadata: made
+        // here as its table's f2fs, just as where the system asks for f2fs,
+        // and its key goes with /metadata, made afresh after it.
+        let (data, metadata) = (of_r8q(DATA), of_r8q(METADATA));
+        assert!(data.extra("keydirectory").is_some_and(|dir| dir.starts_with("/metadata/")), "{data:?}");
+        assert_eq!(reformat_of(&data, &metadata, None), Some(Some("f2fs".to_string())));
+        assert_eq!(reformat_of(&data, &metadata, None), reformat_of(&data, &metadata, Some("f2fs".into())));
+        let plan = Plan { data, cache: None, metadata, reformat: Some("f2fs".into()) };
+        assert_eq!(plan.steps(), [Step::Data, Step::Metadata], "/metadata is made afresh after the data partition");
+    }
+
+    #[test]
+    fn a_data_partition_whose_key_a_factory_reset_leaves_behind_is_not_made_afresh() {
+        let mut data = of_r8q(DATA);
+        let mut metadata = of_r8q(METADATA);
+        metadata.mount_point = "/metadata_other".into();
+        assert_eq!(reformat_of(&data, &metadata, None), None, "its key is not where the reset makes a partition afresh");
+        data.extras.retain(|e| !e.starts_with("keydirectory="));
+        data.extras.push("metadata_encryption=aes-256-xts".into());
+        assert_eq!(reformat_of(&data, &of_r8q(METADATA), None), None, "encrypted whole, its key's place not said");
+        assert_eq!(reformat_of(&data, &of_r8q(METADATA), Some("ext4".into())), Some(Some("ext4".to_string())), "the system's own ask stands");
     }
 
     #[test]
