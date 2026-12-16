@@ -359,7 +359,12 @@ impl App {
             // All a backup holds is ticked to restore at first.
             Action::OpenBackup(i) => {
                 let entry = self.state.backups[i].clone();
-                let parts = entry.held.as_ref().map_or([false; 5], |h| h.parts);
+                let mut parts = entry.held.as_ref().map_or([false; 5], |h| h.parts);
+                // On a phone whose data partition is backed up whole, the
+                // modem's partitions are held, and are left to be chosen.
+                if self.state.data_whole {
+                    parts[super::backup::MODEM_PART] = false;
+                }
                 self.state.restore = Some((entry, parts));
                 self.state.asking_delete = false;
                 self.open(Screen::RestoreBackup);

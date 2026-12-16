@@ -16,6 +16,9 @@ pub const BACKUP_PARTS: [Text; 5] = [
 /// user's files open.
 pub const DATA_PART: usize = 2;
 pub const MEDIA_PART: usize = 3;
+/// Where the modem's and the phone's identity's partitions are among
+/// [`BACKUP_PARTS`].
+pub const MODEM_PART: usize = 4;
 
 /// A backup found in a place's Skyward/backups folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -464,6 +467,21 @@ mod tests {
         assert!(swipe(&mut app, &f, &i, Confirm::Restore).is_empty(), "nothing ticked, nothing restored");
         assert_eq!(app.key(Key::Back, 0), vec![Effect::FindBackups { storage: false, usb: false }], "back on the list, it is looked for again");
         assert_eq!((app.screen(), app.state.restore.clone()), (Screen::Restore, None));
+    }
+
+    #[test]
+    fn a_data_partition_backed_up_whole_is_restored_locked_with_its_boot_and_system_and_without_the_modem() {
+        let (f, i) = (fonts(), info());
+        let mut app = opened(Screen::Restore, &f, &i);
+        app.state.data_whole = true;
+        app.set_usb_drive(Some(UsbDrive::Shown));
+        app.set_backups(vec![found(Place::UsbDrive, 1_792_348_260, [true, true, true, false, true])]);
+        tap(&mut app, &f, &i, Action::OpenBackup(0));
+        assert_eq!(app.state.restore.as_ref().unwrap().1, [true, true, true, false, false], "the modem's partitions are held, and left to be chosen");
+        let fx = swipe(&mut app, &f, &i, Confirm::Restore);
+        assert!(matches!(&fx[..], [Effect::Restore { parts: [true, true, true, false, false], .. }]), "not opened first: {fx:?}");
+        tap(&mut app, &f, &i, Action::RestorePart(1));
+        assert_eq!(app.state.restore.as_ref().unwrap().1, [true, false, false, false, false], "not without its system");
     }
 
     #[test]

@@ -49,6 +49,16 @@ const RESTORE_ORDER: [Part; 5] = [Part::Boot, Part::System, Part::Efs, Part::Dat
 /// Internal storage, from the data partition.
 const STORAGE: &str = "media";
 
+/// The partition that holds the system's partitions, backed up whole with
+/// the data partition whole on a phone without slots: an update made since
+/// lays them out anew, at other sizes, and only super whole, with the
+/// layout it had, brings them back as they were.
+const SUPER: &str = "super";
+
+/// The recovery, which a restore of the data partition whole leaves as it
+/// is: it is not of the phone as it was, and the one restoring stays.
+const RECOVERY: &str = "recovery";
+
 /// What of internal storage is the apps', from the data partition, and
 /// goes with the data partition's files: each user's Android folder, where
 /// an app keeps files under its own name and as its own user, and the
@@ -471,11 +481,17 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<(P
             }
         }
     }
-    if system {
+    if system && whole && slot.is_none() {
+        let device = partition(SUPER);
+        let size = skyward_block::size_bytes(&device)?;
+        plan.push((Part::System, SUPER.to_string(), Source::Block(device), size));
+    } else if system {
         // A partition of the slot that holds nothing has nothing to keep.
         for (base, size) in logical_sizes(slot)?.into_iter().filter(|(_, size)| *size > 0) {
             plan.push((Part::System, base.clone(), Source::Logical(base), size));
         }
+    }
+    if system {
         // What of the system the phone keeps outside super, whole.
         for name in &t.system_images {
             let device = partition(name);
@@ -520,10 +536,14 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<(P
         }
     }
     // Compressed, what the files take is not known until they are written.
+    // The data partition whole is always compressed, most of it being
+    // blocks never written; all the rest has to fit at the least.
+    let compress = t.compress || whole;
     needed += plan.iter().map(|p| p.3).sum::<u64>();
     let free = free_bytes(&t.into)?;
-    if !t.compress && needed > free {
-        return Err(Refusal::Room { needed, free }.into());
+    let least = plan.iter().filter(|p| !(p.0 == Part::Data && WHOLE_DATA.contains(&p.1.as_str()))).map(|p| p.3).sum::<u64>();
+    if (!compress && needed > free) || (whole && least > free) {
+        return Err(Refusal::Room { needed: if compress { least } else { needed }, free }.into());
     }
     tell(Event::Plan(plan.iter().map(|(_, name, _, size)| (name.clone(), *size)).collect()));
     if let Some(at) = &t.remount {
@@ -535,13 +555,13 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<(P
         let mut items: Vec<Item> = Vec::new();
         let mut left_out = Vec::new();
         for (k, (part, name, source, size)) in plan.iter().enumerate() {
-            let file = match (part, t.compress) {
+            let file = match (part, compress) {
                 (Part::Data | Part::Media, false) => format!("{name}.tar"),
                 (Part::Data | Part::Media, true) => format!("{name}.tar.lz4"),
                 (_, false) => format!("{name}.img"),
                 (_, true) => format!("{name}.img.lz4"),
             };
-            let mut writer = Writer::create(&folder, &file, t.compress, t.ownership);
+            let mut writer = Writer::create(&folder, &file, compress, t.ownership);
             let mut telling = Telling::new(tell, k, *size, false);
             let unread = match source {
                 Source::Block(device) => {
@@ -658,6 +678,10 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
     }
     let slot = skyward_vab::current_slot()?;
     let mut items: Vec<&Item> = manifest.items.iter().filter(|i| t.parts[index(i.part)]).collect();
+    // With the data partition whole, the recovery restoring stays.
+    if items.iter().any(|i| i.whole_data()) {
+        items.retain(|i| !(i.part == Part::Boot && i.name == RECOVERY));
+    }
     ensure!(!items.is_empty(), "nothing chosen to restore is in the backup");
     items.sort_by_key(|i| RESTORE_ORDER.iter().position(|&p| p == i.part));
     // All that can be seen before anything is written.
@@ -682,7 +706,7 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
                 let size = skyward_block::size_bytes(&device)?;
                 ensure!(size == item.stored.size, "{} holds {size} bytes, and its backup {}", device.display(), item.stored.size);
             }
-            Part::System if t.system_images.contains(&item.name) => {
+            Part::System if t.system_images.contains(&item.name) || (item.name == SUPER && slot.is_none()) => {
                 let device = partition(&item.name);
                 ensure!(device.exists(), "the phone has no partition {}", device.display());
                 if skyward_block::guard::check(&device).is_err() {
@@ -730,7 +754,9 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
         let mut telling = Telling::new(tell, k, item.stored.size, true);
         check(&t.folder, &item.stored, cancel, &mut telling).with_context(|| format!("check {}", item.name))?;
     }
-    let whole = |i: &Item| matches!(i.part, Part::Boot | Part::Efs) || (i.part == Part::System && t.system_images.contains(&i.name)) || i.whole_data();
+    let whole = |i: &Item| {
+        matches!(i.part, Part::Boot | Part::Efs) || (i.part == Part::System && (t.system_images.contains(&i.name) || (i.name == SUPER && slot.is_none()))) || i.whole_data()
+    };
     for item in items.iter().filter(|i| whole(i)) {
         let device = target(item, slot);
         for point in mount::points_of(skyward_block::devnum(&device)?)? {
@@ -822,7 +848,7 @@ fn same_phone(manifest: &Manifest, items: &[&Item], restores: bool) -> Result<()
     for name in WHOLE_DATA {
         ensure!(items.iter().any(|i| i.whole_data() && i.name == name), "the data partition goes back whole only with {}", WHOLE_DATA.join(" and "));
     }
-    let with = |i: &Item| (i.part == Part::Boot && i.name != "recovery") || i.part == Part::System;
+    let with = |i: &Item| (i.part == Part::Boot && i.name != RECOVERY) || i.part == Part::System;
     for needed in manifest.items.iter().filter(|i| with(i)) {
         ensure!(items.iter().any(|i| i.part == needed.part && i.name == needed.name), "the data partition goes back whole only with the boot and system partitions it was backed up with, {} among them", needed.name);
     }
