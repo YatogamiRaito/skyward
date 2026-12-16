@@ -150,6 +150,7 @@ other_phone = "Ta kopia zapasowa pochodzi z innego urządzenia ({device}) i nie 
 resized = "{name}: rozmiar jest inny niż w chwili tworzenia kopii zapasowej, więc system mógł zostać zaktualizowany. Partycji systemowych z tej kopii nie można przywrócić do bieżącego systemu."
 held = "{name} przechowuje tożsamość telefonu i ustawienia sieci, a ten recovery nigdy do niej nie zapisuje. Pomiń ją przy przywracaniu."
 older_android = "Partycja data w tej kopii pochodzi z Androida {was}, a ten telefon działa na Androidzie {now}. Starszy Android jej nie odczyta, więc nie można jej przywrócić."
+changed = "Partycja data tej kopii otwiera się tylko na tym telefonie w stanie z tamtej chwili, a {what} od tego czasu się zmienił. Niczego nie zapisano."
 
 [update.standing]
 records_unread = "Nie udało się odczytać zapisów aktualizacji w /metadata"
@@ -1034,6 +1035,7 @@ data_holds = "Aplikacje i ich dane, konta i ustawienia, z folderem Android w pam
 data_holds_locked = "Aplikacje i ich dane, konta i ustawienia, z folderem Android w pamięci wewnętrznej, bez blokady ekranu i odcisków palców. Najpierw odszyfruj"
 media_holds = "Zdjęcia, filmy, pobrane pliki i inne twoje pliki, bez folderów Android i Skyward/backups"
 media_holds_locked = "Zdjęcia, filmy, pobrane pliki i inne twoje pliki, bez folderów Android i Skyward/backups. Najpierw odszyfruj"
+data_holds_whole = "Cała partycja data tak, jak przechowuje ją telefon, zaszyfrowana, z kluczem: aplikacje, pliki, konta, blokada ekranu i odciski palców. Można ją przywrócić tylko na tym telefonie, w stanie z tamtej chwili, razem z partycjami rozruchowymi i systemowymi"
 modem_holds = "IMEI, ustawienia modemu i kalibracja czujników"
 save_to = "Zapisz w"
 free = "Wolne {free}"

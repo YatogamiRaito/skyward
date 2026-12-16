@@ -150,6 +150,7 @@ other_phone = "Questo backup proviene da un altro dispositivo ({device}) e non p
 resized = "Le dimensioni di {name} non sono più quelle del momento del backup, quindi il sistema potrebbe essere stato aggiornato. Le partizioni di sistema del backup non possono essere ripristinate sul sistema attuale."
 held = "{name} contiene l'identità e le impostazioni di rete del telefono, e questa recovery non vi scrive mai. Escludilo dal ripristino."
 older_android = "La partizione data di questo backup proviene da Android {was}, e questo telefono usa Android {now}. Un Android precedente non può leggerla, quindi non può essere ripristinata."
+changed = "La partizione data di questo backup si apre solo su questo telefono com'era allora, e {what} è cambiato da allora. Non è stato scritto nulla."
 
 [update.standing]
 records_unread = "Impossibile leggere i dati dell'aggiornamento in /metadata"
@@ -1025,6 +1026,7 @@ data_holds = "App e relativi dati, account e impostazioni, con la cartella Andro
 data_holds_locked = "App e relativi dati, account e impostazioni, con la cartella Android della memoria interna, senza blocco schermo e impronte. Prima decripta"
 media_holds = "Foto, video, download e gli altri tuoi file, senza le cartelle Android e Skyward/backups"
 media_holds_locked = "Foto, video, download e gli altri tuoi file, senza le cartelle Android e Skyward/backups. Prima decripta"
+data_holds_whole = "L'intera partizione data così come il telefono la conserva, criptata, con la sua chiave: app, file, account, blocco schermo e impronte. Si ripristina solo su questo telefono, com'era, insieme alle partizioni di avvio e di sistema"
 modem_holds = "IMEI, impostazioni del modem e calibrazione dei sensori"
 save_to = "Salva in"
 free = "{free} liberi"

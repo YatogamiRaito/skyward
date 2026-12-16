@@ -349,7 +349,7 @@ impl App {
                 }
             }
             Action::BackupPart(k) => {
-                self.state.backup[k].toggle();
+                self.state.backup = super::backup::chosen_with(self.state.backup, k, self.state.data_whole, [true; 5]);
                 self.refresh();
             }
             Action::BackupTo(place) => {
@@ -365,8 +365,10 @@ impl App {
                 self.open(Screen::RestoreBackup);
             }
             Action::RestorePart(k) => {
-                let (_, parts) = self.state.restore.as_mut().expect("the restore page shows a backup");
-                parts[k].toggle();
+                let data_whole = self.state.data_whole;
+                let (entry, parts) = self.state.restore.as_mut().expect("the restore page shows a backup");
+                let held = entry.held.as_ref().map_or([false; 5], |h| h.parts);
+                *parts = super::backup::chosen_with(*parts, k, data_whole, held);
                 self.refresh();
             }
             Action::NameBackup(field) => self.name_backup(field),
@@ -898,7 +900,7 @@ impl App {
                 let s = &self.state;
                 let refused = if !s.backup.contains(&true) {
                     Some(texts::toast::CHOOSE_BACKUP)
-                } else if (s.backup[DATA_PART] || s.backup[MEDIA_PART]) && s.data != Data::Open {
+                } else if ((s.backup[DATA_PART] && !s.data_whole) || s.backup[MEDIA_PART]) && s.data != Data::Open {
                     Some(texts::toast::DECRYPT_TO_BACK_UP)
                 } else if s.place_open(s.backup_to) {
                     None
@@ -923,7 +925,7 @@ impl App {
                 // The files of the data partition and of internal storage go
                 // back into a data partition that is open: one erased is
                 // made again by the system, as it next starts.
-                let files = parts[DATA_PART] || parts[MEDIA_PART];
+                let files = (parts[DATA_PART] && !self.state.data_whole) || parts[MEDIA_PART];
                 if !parts.contains(&true) {
                     self.say(l.pick(texts::toast::CHOOSE_RESTORE), now);
                 } else if files && self.state.data == Data::Erased {

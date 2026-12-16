@@ -150,6 +150,7 @@ other_phone = "Esta copia de seguridad es de otro dispositivo ({device}) y no se
 resized = "{name} no tiene el tamaño que tenía al hacer la copia de seguridad, así que puede que el sistema se haya actualizado. Las particiones del sistema de la copia no se pueden restaurar en el sistema actual."
 held = "{name} guarda la identidad y los ajustes de red del teléfono, y este recovery nunca escribe en él. Déjalo fuera de la restauración."
 older_android = "La partición data de esta copia es de Android {was} y este teléfono usa Android {now}. Un Android anterior no puede leerla, así que no se puede restaurar."
+changed = "La partición data de esta copia solo se abre en este teléfono tal como estaba entonces, y {what} ha cambiado desde entonces. No se escribió nada."
 
 [update.standing]
 records_unread = "No se pudieron leer los datos de la actualización en /metadata"
@@ -1025,6 +1026,7 @@ data_holds = "Aplicaciones y sus datos, cuentas y ajustes, con la carpeta Androi
 data_holds_locked = "Aplicaciones y sus datos, cuentas y ajustes, con la carpeta Android del almacenamiento interno, sin el bloqueo de pantalla ni las huellas digitales. Primero descifra"
 media_holds = "Fotos, videos, descargas y tus demás archivos, sin las carpetas Android y Skyward/backups"
 media_holds_locked = "Fotos, videos, descargas y tus demás archivos, sin las carpetas Android y Skyward/backups. Primero descifra"
+data_holds_whole = "La partición data completa tal como la guarda el teléfono, cifrada y con su clave: apps, archivos, cuentas, bloqueo de pantalla y huellas. Solo se restaura en este teléfono, tal como estaba, junto con las particiones de arranque y del sistema"
 modem_holds = "IMEI, ajustes del módem y calibración de sensores"
 save_to = "Guardar en"
 free = "{free} libres"

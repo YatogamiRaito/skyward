@@ -150,6 +150,7 @@ other_phone = "Este backup é de outro dispositivo ({device}) e não pode ser re
 resized = "{name} não tem mais o tamanho que tinha no backup, então o sistema pode ter sido atualizado. As partições do sistema do backup não podem ser restauradas no sistema atual."
 held = "{name} guarda a identidade e as configurações de rede do telefone, e este recovery nunca grava nele. Deixe-o fora da restauração."
 older_android = "A partição data deste backup é do Android {was}, e este telefone usa o Android {now}. Um Android mais antigo não consegue lê-la, então ela não pode ser restaurada."
+changed = "A partição data deste backup só abre neste telefone como ele estava na época, e {what} mudou desde então. Nada foi gravado."
 
 [update.standing]
 records_unread = "Falha ao ler os registros da atualização em /metadata"
@@ -1025,6 +1026,7 @@ data_holds = "Apps e seus dados, contas e configurações, com a pasta Android d
 data_holds_locked = "Apps e seus dados, contas e configurações, com a pasta Android do armazenamento interno, sem o bloqueio de tela nem as impressões digitais. Descriptografe primeiro"
 media_holds = "Fotos, vídeos, downloads e seus outros arquivos, sem as pastas Android e Skyward/backups"
 media_holds_locked = "Fotos, vídeos, downloads e seus outros arquivos, sem as pastas Android e Skyward/backups. Descriptografe primeiro"
+data_holds_whole = "A partição data inteira como o telefone a armazena, criptografada, com a chave: apps, arquivos, contas, bloqueio de tela e digitais. Só volta para este telefone, como ele estava, junto com as partições de inicialização e do sistema"
 modem_holds = "IMEI, configurações do modem e calibração dos sensores"
 save_to = "Salvar em"
 free = "{free} livres"

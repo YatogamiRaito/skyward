@@ -181,6 +181,28 @@ pub enum BackupRefusal {
     /// The battery is too low to write the phone's partitions on: its
     /// level, and whether it charges.
     LowCharge { level: u8, charging: bool },
+    /// The data partition was backed up whole on this phone as it then
+    /// was, and this, which its key needs as it was, has changed since.
+    Changed(String),
+}
+
+/// The parts chosen once `k` of them has been switched on or off, on a
+/// phone that backs its data partition up whole (`data_whole`): the data
+/// partition goes with the boot and system partitions, one switched on
+/// with them and one of them switched off without it; `held`, the parts
+/// there are to choose from.
+pub fn chosen_with(mut parts: [bool; 5], k: usize, data_whole: bool, held: [bool; 5]) -> [bool; 5] {
+    parts[k] = !parts[k];
+    if data_whole {
+        let with = [0, 1].into_iter().filter(|&p| held[p]);
+        match (k, parts[k]) {
+            (DATA_PART, true) => with.for_each(|p| parts[p] = true),
+            (0 | 1, false) => parts[DATA_PART] = false,
+            _ => {}
+        }
+        parts[MEDIA_PART] = false;
+    }
+    parts
 }
 
 impl App {
@@ -327,6 +349,33 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::testing::*;
+
+    #[test]
+    fn a_data_partition_backed_up_whole_goes_with_the_boot_and_system_partitions() {
+        let all = [true; 5];
+        assert_eq!(chosen_with([false, false, false, false, true], DATA_PART, true, all), [true, true, true, false, true], "ticked, it takes them with it");
+        assert_eq!(chosen_with([true, true, true, false, true], 1, true, all), [true, false, false, false, true], "one of them unticked takes it off");
+        assert_eq!(chosen_with([true, true, true, false, false], 4, true, all), [true, true, true, false, true], "the modem is its own");
+        let held = [true, false, true, false, false];
+        assert_eq!(chosen_with([false; 5], DATA_PART, true, held), [true, false, true, false, false], "only what the backup holds");
+        assert_eq!(chosen_with([false; 5], DATA_PART, false, all), [false, false, true, false, false], "file by file, as before");
+    }
+
+    #[test]
+    fn a_phone_that_backs_its_data_partition_up_whole_takes_it_locked() {
+        let (f, i) = (fonts(), info());
+        let mut app = opened(Screen::Backup, &f, &i);
+        app.state.data_whole = true;
+        app.refresh();
+        assert!(app.frame(&f, &i).hits.iter().all(|h| h.action != Action::BackupPart(MEDIA_PART)), "internal storage is in it");
+        app.set_usb_drive(Some(UsbDrive::Shown));
+        tap(&mut app, &f, &i, Action::BackupTo(Place::UsbDrive));
+        tap(&mut app, &f, &i, Action::BackupPart(0));
+        tap(&mut app, &f, &i, Action::BackupPart(DATA_PART));
+        assert_eq!(app.state.backup, [true, true, true, false, true]);
+        let whole = Effect::Backup { parts: [true, true, true, false, true], place: Place::UsbDrive, compress: false, verify: true, name: None, note: None };
+        assert_eq!(swipe(&mut app, &f, &i, Confirm::Backup), vec![whole], "the data partition is not opened to be backed up whole");
+    }
 
     #[test]
     fn a_backup_takes_what_is_ticked_to_where_it_is_sent() {

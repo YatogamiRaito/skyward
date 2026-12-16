@@ -150,6 +150,7 @@ other_phone = "Bu yedek başka bir cihaza ({device}) ait ve bu telefona geri yü
 resized = "{name} bölümünün boyutu yedek alındığı zamankinden farklı; sistem güncellenmiş olabilir. Yedekteki sistem bölümleri geçerli sisteme geri yüklenemez."
 held = "{name} bölümü telefonun kimliğini ve şebeke ayarlarını tutar; bu recovery ona hiç yazmaz. Geri yüklemeden çıkarın."
 older_android = "Bu yedekteki data bölümü Android {was} sürümünden, bu telefon ise Android {now} çalıştırıyor. Daha eski bir Android bunu okuyamadığı için geri yüklenemez."
+changed = "Bu yedeğin data bölümü yalnız bu telefonda, o zamanki hâliyle açılır; {what} o zamandan beri değişti. Hiçbir şey yazılmadı."
 
 [update.standing]
 records_unread = "/metadata içindeki güncelleme kayıtları okunamadı"
@@ -1016,6 +1017,7 @@ data_holds = "Uygulamalar ve verileri, hesaplar ve ayarlar; dahili depolamadaki 
 data_holds_locked = "Uygulamalar ve verileri, hesaplar ve ayarlar; dahili depolamadaki Android klasörü dahil, ekran kilidi ve parmak izleri hariç. Önce şifreyi çözün"
 media_holds = "Fotoğraflar, videolar, indirilenler ve diğer dosyalarınız; Android ve Skyward/backups klasörleri hariç"
 media_holds_locked = "Fotoğraflar, videolar, indirilenler ve diğer dosyalarınız; Android ve Skyward/backups klasörleri hariç. Önce şifreyi çözün"
+data_holds_whole = "Telefonun sakladığı hâliyle data bölümünün tamamı, şifreli ve anahtarıyla: uygulamalar, dosyalar, hesaplar, ekran kilidi ve parmak izleri. Yalnız bu telefona, olduğu hâline, boot ve sistem bölümleriyle birlikte geri yüklenir"
 modem_holds = "IMEI, modem ayarları ve sensör kalibrasyonu"
 save_to = "Kayıt yeri"
 free = "{free} boş"

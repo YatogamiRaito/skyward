@@ -713,6 +713,7 @@ fn backup_end(end: backup::End) -> BackupEnd {
             backup::Refusal::Held(name) => BackupRefusal::Held(name),
             backup::Refusal::OlderAndroid { was, now } => BackupRefusal::OlderAndroid { was, now },
             backup::Refusal::LowCharge(low) => BackupRefusal::LowCharge { level: low.level, charging: low.charging },
+            backup::Refusal::Changed(what) => BackupRefusal::Changed(what),
         }),
         backup::End::Failed(why) => BackupEnd::Failed(why),
     }
@@ -1716,6 +1717,7 @@ impl<'a> Pages<'a> {
             }
         };
         app.state.phone_logs = cfg.wipe.logs.len();
+        app.state.data_whole = cfg.backup.data_whole;
         // Skyward lives in a recovery partition of each slot where the phone
         // has them, and the install page then offers to keep it there. Such a
         // phone holds a second system where it also has boot and init_boot
@@ -3645,6 +3647,8 @@ impl Pages<'_> {
             efs: self.cfg.backup.efs.clone(),
             skipped: self.cfg.backup.data_skipped.clone(),
             system_images: self.cfg.backup.system_images.clone(),
+            data_whole: self.cfg.backup.data_whole,
+            data_whole_keys: self.cfg.backup.data_whole_keys.clone(),
         };
         self.backuper = Some(backup::Worker::start(backup::Task::Backup(task))?);
         self.app.backup_started(false, place, verify);
@@ -3666,6 +3670,7 @@ impl Pages<'_> {
             android: self.info.android.clone(),
             skipped: self.cfg.backup.data_skipped.clone(),
             system_images: self.cfg.backup.system_images.clone(),
+            data_whole: self.cfg.backup.data_whole,
             detach: detach(self.programs.to_vec()),
         };
         self.backuper = Some(backup::Worker::start(backup::Task::Restore(task))?);

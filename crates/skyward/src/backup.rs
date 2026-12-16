@@ -4,7 +4,7 @@
 use anyhow::{ensure, Context, Result};
 use skyward_backup::archive::{self, Others, Skipped, Unread};
 use skyward_backup::store::{self, Reader, Stored, Writer};
-use skyward_backup::{Item, Manifest, Part, FOLDER, FORMAT, FORMAT_WITHOUT_STORAGE};
+use skyward_backup::{Item, Manifest, Part, Whole, FOLDER, FORMAT, FORMAT_WITHOUT_STORAGE, WHOLE_DATA};
 use skyward_block::{mount, BY_NAME};
 use skyward_crypto::data::SHARED_STORAGE;
 use skyward_files::{Cancelled, Ownership};
@@ -152,6 +152,11 @@ pub struct BackupTask {
     pub skipped: Vec<String>,
     /// The phone's partitions outside super that go with its system.
     pub system_images: Vec<String>,
+    /// The data partition is backed up whole, encrypted, with /metadata,
+    /// and with it the boot and system partitions; the partitions the
+    /// phone's secure world keeps its keys in are recorded as they read.
+    pub data_whole: bool,
+    pub data_whole_keys: Vec<String>,
 }
 
 pub struct RestoreTask {
@@ -167,6 +172,8 @@ pub struct RestoreTask {
     /// The phone's partitions outside super that go with its system, each
     /// restored whole by its name.
     pub system_images: Vec<String>,
+    /// The phone restores a data partition backed up whole.
+    pub data_whole: bool,
     /// What has to happen before the slot's partitions in super are written
     /// over, as before an update.
     pub detach: skyward_install::Detach,
@@ -201,6 +208,10 @@ pub enum Refusal {
     /// The battery holds too little charge to restore on, as an install is
     /// held to: a restore cut off leaves the phone part written.
     LowCharge(skyward_install::LowCharge),
+    /// The data partition was backed up whole on this phone as it then was,
+    /// and this, which its key needs as it was, has changed since: the
+    /// bootloader, or a partition the secure world keeps its keys in.
+    Changed(String),
 }
 
 impl std::fmt::Display for Refusal {
@@ -213,6 +224,7 @@ impl std::fmt::Display for Refusal {
             Refusal::Held(name) => write!(f, "{name} is a partition this recovery holds and does not write"),
             Refusal::OlderAndroid { was, now } => write!(f, "the data partition was backed up on Android {was}, and the phone runs Android {now}"),
             Refusal::LowCharge(low) => write!(f, "the battery holds {}%, too little to restore on", low.level),
+            Refusal::Changed(what) => write!(f, "{what} has changed since the data partition was backed up whole"),
         }
     }
 }
@@ -431,6 +443,11 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<(P
     let slot = skyward_vab::current_slot()?;
     let suffix = slot.map_or("", |s| s.suffix());
     let [boot, system, data, media, efs] = t.parts;
+    // The data partition whole goes with the boot and system partitions it
+    // was made with, whose keys its own are bound to; internal storage is
+    // in it.
+    let whole = data && t.data_whole;
+    let (boot, system, media) = (boot || whole, system || whole, media && !whole);
     if system && slot.is_some() {
         no_update()?;
     }
@@ -467,7 +484,24 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<(P
             plan.push((Part::System, name.clone(), Source::Block(device), size));
         }
     }
-    if data {
+    let mut whole_of = None;
+    if whole {
+        whole_of = Some(phone_as_it_is(&t.data_whole_keys)?);
+        // Read as the storage holds it: nothing mounted from it changes it
+        // meanwhile. The recovery never mounts the data partition where it
+        // cannot open it; /metadata comes off.
+        for name in WHOLE_DATA {
+            let device = partition(name);
+            ensure!(device.exists(), "the phone has no partition {name}");
+            for point in mount::points_of(skyward_block::devnum(&device)?)? {
+                ensure!(name != WHOLE_DATA[0], "the data partition is mounted at {}", point.display());
+                mount::umount(&point).with_context(|| format!("{name} is in use at {}", point.display()))?;
+            }
+            let size = skyward_block::size_bytes(&device)?;
+            plan.push((Part::Data, name.to_string(), Source::Block(device), size));
+        }
+    }
+    if data && !whole {
         let (bytes, entries) = archive::measure(Path::new(DATA), &skipped, cancel).context("measure the data partition's files")?;
         plan.push((Part::Data, "data".into(), Source::Data, bytes));
         needed += entries * ENTRY_BYTES;
@@ -545,7 +579,7 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<(P
                 check(&folder, &item.stored, cancel, &mut telling).with_context(|| format!("check {}", item.name))?;
             }
         }
-        let data_key = if data { Some(data_key()?) } else { None };
+        let data_key = if data && !whole { Some(data_key()?) } else { None };
         let manifest = Manifest {
             format: Manifest::layout(&items),
             device: t.device.clone(),
@@ -556,6 +590,7 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<(P
             data_key,
             name: t.name.as_deref().and_then(skyward_backup::label),
             note: t.note.as_deref().and_then(skyward_backup::label),
+            whole: whole_of.clone(),
             items,
         };
         manifest.write(&folder, t.ownership)?;
@@ -631,6 +666,9 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
         no_update()?;
     }
     let sizes = if system { logical_sizes(slot)? } else { Vec::new() };
+    if items.iter().any(|i| i.whole_data()) {
+        same_phone(&manifest, &items, t.data_whole)?;
+    }
     for item in &items {
         match item.part {
             Part::Boot | Part::Efs => {
@@ -659,6 +697,15 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
                     return Err(Refusal::Resized(item.name.clone()).into());
                 }
             }
+            Part::Data if item.whole_data() => {
+                let device = partition(&item.name);
+                ensure!(device.exists(), "the phone has no partition {}", device.display());
+                if skyward_block::guard::check(&device).is_err() {
+                    return Err(Refusal::Held(item.name.clone()).into());
+                }
+                let size = skyward_block::size_bytes(&device)?;
+                ensure!(size == item.stored.size, "{} holds {size} bytes, and its backup {}", device.display(), item.stored.size);
+            }
             Part::Data => {
                 if let (Some(was), Some(now)) = (&manifest.android, &t.android)
                     && let (Some(backed_up), Some(running)) = (release(was), release(now))
@@ -673,7 +720,7 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
     // A data partition made afresh since the backup, as a factory reset
     // makes it, has another key: the backup's files go into it under the
     // keys it has now.
-    let afresh = match items.iter().any(|i| i.part == Part::Data) {
+    let afresh = match items.iter().any(|i| i.part == Part::Data && !i.whole_data()) {
         true => manifest.data_key.as_deref() != Some(data_key()?.as_str()),
         false => false,
     };
@@ -683,7 +730,7 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
         let mut telling = Telling::new(tell, k, item.stored.size, true);
         check(&t.folder, &item.stored, cancel, &mut telling).with_context(|| format!("check {}", item.name))?;
     }
-    let whole = |i: &Item| matches!(i.part, Part::Boot | Part::Efs) || (i.part == Part::System && t.system_images.contains(&i.name));
+    let whole = |i: &Item| matches!(i.part, Part::Boot | Part::Efs) || (i.part == Part::System && t.system_images.contains(&i.name)) || i.whole_data();
     for item in items.iter().filter(|i| whole(i)) {
         let device = target(item, slot);
         for point in mount::points_of(skyward_block::devnum(&device)?)? {
@@ -709,6 +756,10 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
                 write_image(&target(item, slot), &t.folder, &item.stored, &mut telling)?;
             }
             Part::System if whole(item) => {
+                let mut telling = Telling::new(tell, k, item.stored.size * 2, false);
+                write_image(&partition(&item.name), &t.folder, &item.stored, &mut telling)?;
+            }
+            Part::Data if item.whole_data() => {
                 let mut telling = Telling::new(tell, k, item.stored.size * 2, false);
                 write_image(&partition(&item.name), &t.folder, &item.stored, &mut telling)?;
             }
@@ -742,6 +793,55 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
     }
     unsafe { libc::sync() };
     Ok(unmade)
+}
+
+/// The phone as a backup of its data partition whole records it: by its
+/// serial number, its bootloader, and what the partitions named `keys`, in
+/// which its secure world keeps its own keys, hold.
+fn phone_as_it_is(keys: &[String]) -> Result<Whole> {
+    let serial = skyward_sys::prop("ro.serialno").or_else(|| skyward_sys::prop("ro.boot.serialno")).filter(|s| !s.is_empty());
+    let serial = serial.context("the phone does not say its serial number, which a backup of the data partition whole is bound to")?;
+    let bootloader = skyward_sys::prop("ro.boot.bootloader").filter(|b| !b.is_empty());
+    let mut sums = Vec::new();
+    for name in keys {
+        let device = partition(name);
+        let size = skyward_block::size_bytes(&device).with_context(|| format!("the phone has no partition {name}"))?;
+        let file = File::open(&device).with_context(|| format!("open {}", device.display()))?;
+        sums.push((name.clone(), store::digest(file, size, &mut |_| {}).with_context(|| format!("read {}", device.display()))?));
+    }
+    Ok(Whole { serial, bootloader, keys: sums })
+}
+
+/// Before anything is written, see that a backup holding the data
+/// partition whole goes back as it has to for its data to open: onto a
+/// phone that restores one, the one it was made on, as that phone was;
+/// the data partition with /metadata, which holds its key; and with the
+/// boot and system partitions it was made with, but for the recovery.
+fn same_phone(manifest: &Manifest, items: &[&Item], restores: bool) -> Result<()> {
+    ensure!(restores, "this phone's configuration does not restore a data partition backed up whole");
+    for name in WHOLE_DATA {
+        ensure!(items.iter().any(|i| i.whole_data() && i.name == name), "the data partition goes back whole only with {}", WHOLE_DATA.join(" and "));
+    }
+    let with = |i: &Item| (i.part == Part::Boot && i.name != "recovery") || i.part == Part::System;
+    for needed in manifest.items.iter().filter(|i| with(i)) {
+        ensure!(items.iter().any(|i| i.part == needed.part && i.name == needed.name), "the data partition goes back whole only with the boot and system partitions it was backed up with, {} among them", needed.name);
+    }
+    let was = manifest.whole.as_ref().context("the backup does not say which phone its data partition is of")?;
+    let now = phone_as_it_is(&was.keys.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())?;
+    if now.serial != was.serial {
+        return Err(Refusal::OtherPhone(format!("{} {}", manifest.device, was.serial)).into());
+    }
+    if let (Some(was), Some(now)) = (&was.bootloader, &now.bootloader)
+        && was != now
+    {
+        return Err(Refusal::Changed(format!("bootloader {was} → {now}")).into());
+    }
+    for ((name, was), (_, now)) in was.keys.iter().zip(&now.keys) {
+        if was != now {
+            return Err(Refusal::Changed(name.clone()).into());
+        }
+    }
+    Ok(())
 }
 
 /// The Android a release names, by its number: 17 for "17", 8 for "8.1.0".

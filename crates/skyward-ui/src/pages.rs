@@ -1930,21 +1930,19 @@ pub fn backup(cx: &Ctx) -> Frame {
     let top = t.m.content_top;
     let y = widgets::section_first(&mut c, t, f, top, l.pick(texts::backup::CONTENTS));
     let system = fmt::snapshot_backup_note(l, &i.snapshot).unwrap_or(l.pick(texts::backup::SYSTEM_HOLDS));
-    let (data, media) = match s.data == Data::Open {
-        true => (texts::backup::DATA_HOLDS, texts::backup::MEDIA_HOLDS),
-        false => (texts::backup::DATA_HOLDS_LOCKED, texts::backup::MEDIA_HOLDS_LOCKED),
+    let (data, media) = match (s.data_whole, s.data == Data::Open) {
+        (true, _) => (texts::backup::DATA_HOLDS_WHOLE, texts::backup::MEDIA_HOLDS),
+        (false, true) => (texts::backup::DATA_HOLDS, texts::backup::MEDIA_HOLDS),
+        (false, false) => (texts::backup::DATA_HOLDS_LOCKED, texts::backup::MEDIA_HOLDS_LOCKED),
     };
     let boot = l.pick(texts::backup::BOOT_HOLDS);
     let modem = l.pick(texts::backup::MODEM_HOLDS);
     let subs = [boot, system, l.pick(data), l.pick(media), modem];
-    let rows: Vec<Row> = BACKUP_PARTS
-        .iter()
-        .zip(subs)
-        .enumerate()
-        .map(|(k, (name, sub))| Row::new(l.pick(*name)).subtitle(sub).trail(Trail::Check(s.backup[k])))
-        .collect();
+    // Internal storage is in the data partition backed up whole.
+    let shown: Vec<usize> = (0..BACKUP_PARTS.len()).filter(|&k| !(s.data_whole && k == MEDIA_PART)).collect();
+    let rows: Vec<Row> = shown.iter().map(|&k| Row::new(l.pick(BACKUP_PARTS[k])).subtitle(subs[k]).trail(Trail::Check(s.backup[k]))).collect();
     let parts = widgets::list(&mut c, t, f, y, &rows);
-    out.extend(hits(&parts.rows, &[0, 1, 2, 3, 4].map(Action::BackupPart)));
+    out.extend(hits(&parts.rows, &shown.iter().map(|&k| Action::BackupPart(k)).collect::<Vec<_>>()));
     let y = widgets::section(&mut c, t, f, parts.bottom, l.pick(texts::backup::SAVE_TO));
     let storage = match (s.data.storage_open(), i.storage.and_then(|storage| storage.free).map(fmt::gb)) {
         (true, Some(free)) => texts::backup::free(l, free),

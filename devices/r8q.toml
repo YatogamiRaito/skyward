@@ -120,6 +120,14 @@ efs = ["efs", "sec_efs", "persist", "modemst1", "modemst2", "fsg", "fsc", "mdm1m
 # prism (800 MB) holds the carrier settings the ROM zip writes beside super, so it is backed up and restored with
 # the system, as OrangeFox's "Prism Image" is.
 system_images = ["prism"]
+# The recovery cannot open the data partition (Keymaster 4.0, K8), so it is backed up whole, as the storage holds it,
+# encrypted, with /metadata, which holds its key: restored onto this same phone, it starts as it was, opening with the
+# same screen lock. Measured in the user's raw backups of 2026-10-21, 11-04 and 12-07: the metadata key files
+# (encrypted_key, keymaster_key_blob, secdiscardable) and keydata, keyrefuge and keystore read the same across
+# ROM and kernel updates; the ROM sets ro.crypto.metadata_init_delete_all_keys.enabled=false, so a Format Data
+# does not delete the keys either. A restore that finds those three partitions changed writes nothing.
+data_whole = true
+data_whole_keys = ["keydata", "keyrefuge", "keystore"]
 
 # measured (2026-12-10, first boot of the A1 image): Samsung's stock recovery loads /sepolicy with no
 # permissive domain, and the recovery domain may not make a file in the ramdisk. Skyward stopped at its

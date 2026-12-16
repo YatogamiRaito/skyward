@@ -150,6 +150,7 @@ other_phone = "Cette sauvegarde provient d’un autre appareil ({device}) et ne 
 resized = "La taille de {name} a changé depuis la sauvegarde\u00A0; le système a peut-être été mis à jour. Les partitions système de la sauvegarde ne peuvent pas être restaurées sur le système actuel."
 held = "{name} contient l'identité et les réglages réseau du téléphone, et ce recovery n'y écrit jamais. Laissez-le hors de la restauration."
 older_android = "La partition data de cette sauvegarde vient d’Android {was}, et ce téléphone utilise Android {now}. Un Android plus ancien ne peut pas la lire\u00A0; elle ne peut donc pas être restaurée."
+changed = "La partition data de cette sauvegarde ne s’ouvre que sur ce téléphone tel qu’il était alors, et {what} a changé depuis. Rien n’a été écrit."
 
 [update.standing]
 records_unread = "Impossible de lire les enregistrements de la mise à jour dans /metadata"
@@ -1025,6 +1026,7 @@ data_holds = "Applications et leurs données, comptes et paramètres, avec le do
 data_holds_locked = "Applications et leurs données, comptes et paramètres, avec le dossier Android du stockage interne, sans le verrouillage de l’écran ni les empreintes digitales. Déchiffrement requis"
 media_holds = "Photos, vidéos, téléchargements et vos autres fichiers, sans les dossiers Android et Skyward/backups"
 media_holds_locked = "Photos, vidéos, téléchargements et vos autres fichiers, sans les dossiers Android et Skyward/backups. Déchiffrement requis"
+data_holds_whole = "La partition data entière telle que le téléphone la stocke, chiffrée, avec sa clé : applis, fichiers, comptes, verrouillage de l’écran et empreintes. Elle ne se restaure que sur ce téléphone, tel qu’il était, avec les partitions de démarrage et du système"
 modem_holds = "IMEI, paramètres du modem et étalonnage des capteurs"
 save_to = "Enregistrer dans"
 free = "{free} libres"

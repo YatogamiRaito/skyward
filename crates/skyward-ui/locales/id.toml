@@ -150,6 +150,7 @@ other_phone = "Cadangan ini berasal dari perangkat lain ({device}) dan tidak dap
 resized = "Ukuran {name} berbeda dengan saat pencadangan, jadi sistem mungkin sudah diupdate. Partisi sistem dalam cadangan ini tidak dapat dipulihkan ke sistem saat ini."
 held = "{name} menyimpan identitas dan pengaturan jaringan ponsel, dan recovery ini tidak pernah menulisnya. Jangan sertakan dalam pemulihan."
 older_android = "Partisi data dalam cadangan ini berasal dari Android {was}, sedangkan ponsel ini menjalankan Android {now}. Android yang lebih lama tidak dapat membacanya, jadi tidak dapat dipulihkan."
+changed = "Partisi data cadangan ini hanya terbuka di ponsel ini seperti keadaannya saat itu, dan {what} telah berubah sejak itu. Tidak ada yang ditulis."
 
 [update.standing]
 records_unread = "Tidak dapat membaca catatan update di /metadata"
@@ -1007,6 +1008,7 @@ data_holds = "Aplikasi beserta datanya, akun, dan setelan, termasuk folder Andro
 data_holds_locked = "Aplikasi beserta datanya, akun, dan setelan, termasuk folder Android di penyimpanan internal, tanpa kunci layar atau sidik jari. Dekripsi dulu"
 media_holds = "Foto, video, unduhan, dan file Anda lainnya, tanpa folder Android dan Skyward/backups"
 media_holds_locked = "Foto, video, unduhan, dan file Anda lainnya, tanpa folder Android dan Skyward/backups. Dekripsi dulu"
+data_holds_whole = "Seluruh partisi data seperti yang disimpan ponsel, terenkripsi, dengan kuncinya: aplikasi, file, akun, kunci layar, dan sidik jari. Hanya dapat dipulihkan ke ponsel ini, seperti keadaannya saat itu, bersama partisi boot dan sistem"
 modem_holds = "IMEI, setelan modem, dan kalibrasi sensor"
 save_to = "Simpan ke"
 free = "{free} kosong"

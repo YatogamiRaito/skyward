@@ -150,6 +150,7 @@ other_phone = "這份備份來自其他裝置（{device}），無法還原到本
 resized = "{name} 的大小與備份時不同，系統可能已更新。這份備份中的系統分割區無法還原到目前的系統。"
 held = "{name} 保存著手機的識別資訊和網路設定，本復原模式從不寫入它。請在復原時不要選擇它。"
 older_android = "這份備份的 data 分割區來自 Android {was}，本機目前為 Android {now}，無法還原到較舊的 Android 版本。"
+changed = "此備份的 data 分割區只能在當時狀態的這支手機上開啟，而{what}此後已改變。未寫入任何內容。"
 
 [update.standing]
 records_unread = "無法讀取 /metadata 中的更新記錄"
@@ -1007,6 +1008,7 @@ data_holds = "應用程式及其資料、帳戶和設定，包括內部儲存空
 data_holds_locked = "應用程式及其資料、帳戶和設定，包括內部儲存空間中的 Android 資料夾，不包括螢幕鎖定密碼和指紋，需先完成「解密」"
 media_holds = "相片、影片、下載的檔案等個人檔案，不包括 Android 和 Skyward/backups 資料夾"
 media_holds_locked = "相片、影片、下載的檔案等個人檔案，不包括 Android 和 Skyward/backups 資料夾，需先完成「解密」"
+data_holds_whole = "手機儲存的整個 data 分割區，保持加密並附帶金鑰：應用程式、檔案、帳戶、螢幕鎖定和指紋。只能連同開機和系統分割區，還原到當時狀態的這支手機"
 modem_holds = "IMEI、基頻設定和感應器校正資料"
 save_to = "存放位置"
 free = "剩餘 {free}"

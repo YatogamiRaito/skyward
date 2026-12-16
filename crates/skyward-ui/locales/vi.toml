@@ -150,6 +150,7 @@ other_phone = "Bản sao lưu này của một thiết bị khác ({device}) nê
 resized = "{name} không còn kích thước như lúc sao lưu, có thể hệ thống đã được cập nhật. Không thể khôi phục các phân vùng hệ thống của bản sao lưu vào hệ thống hiện tại."
 held = "{name} chứa danh tính và cài đặt mạng của điện thoại, và recovery này không bao giờ ghi vào đó. Hãy bỏ nó ra khỏi lần khôi phục."
 older_android = "Phân vùng data của bản sao lưu này thuộc Android {was}, còn điện thoại này chạy Android {now}. Android cũ hơn không đọc được nên không thể khôi phục."
+changed = "Phân vùng data của bản sao lưu này chỉ mở được trên chính điện thoại này ở trạng thái lúc đó, và {what} đã thay đổi kể từ đó. Chưa ghi gì."
 
 [update.standing]
 records_unread = "Không đọc được bản ghi cập nhật trong /metadata"
@@ -1016,6 +1017,7 @@ data_holds = "Ứng dụng và dữ liệu của ứng dụng, tài khoản và 
 data_holds_locked = "Ứng dụng và dữ liệu của ứng dụng, tài khoản và cài đặt, gồm cả thư mục Android trong bộ nhớ trong, không gồm khóa màn hình và vân tay. Hãy giải mã trước"
 media_holds = "Ảnh, video, tệp tải xuống và các tệp khác của bạn, không gồm thư mục Android và Skyward/backups"
 media_holds_locked = "Ảnh, video, tệp tải xuống và các tệp khác của bạn, không gồm thư mục Android và Skyward/backups. Hãy giải mã trước"
+data_holds_whole = "Toàn bộ phân vùng data đúng như điện thoại lưu, đã mã hóa, kèm khóa: ứng dụng, tệp, tài khoản, khóa màn hình và vân tay. Chỉ khôi phục được vào chính điện thoại này, đúng trạng thái lúc đó, cùng các phân vùng khởi động và hệ thống"
 modem_holds = "IMEI, cài đặt modem và dữ liệu hiệu chỉnh cảm biến"
 save_to = "Lưu vào"
 free = "Còn trống {free}"

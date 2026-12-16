@@ -278,6 +278,19 @@ pub struct Backup {
     /// by their names. None on a phone that names none.
     #[serde(default)]
     pub system_images: Vec<String>,
+    /// Whether the data partition is backed up whole, as the storage holds
+    /// it, encrypted, with /metadata, which holds its key: on a phone whose
+    /// data partition the recovery cannot open, the one way to bring the
+    /// phone back as it was, onto the phone it was made on alone. Off, the
+    /// data partition is backed up file by file, once it is open.
+    #[serde(default)]
+    pub data_whole: bool,
+    /// With the data partition whole, the partitions the phone's secure
+    /// world keeps its own keys in: what they hold has to be as it was at
+    /// the backup for its data to open, and a restore that finds them
+    /// otherwise writes nothing.
+    #[serde(default)]
+    pub data_whole_keys: Vec<String>,
 }
 
 /// What erasing on the wipe page takes in beyond the places every Android
@@ -702,6 +715,10 @@ impl DeviceConfig {
         for name in &cfg.backup.efs {
             ensure!(!name.is_empty() && !name.contains('/'), "[backup] efs: {name} is not a partition's name");
         }
+        for name in &cfg.backup.data_whole_keys {
+            ensure!(!name.is_empty() && !name.contains('/'), "[backup] data_whole_keys: {name} is not a partition's name");
+        }
+        ensure!(cfg.backup.data_whole || cfg.backup.data_whole_keys.is_empty(), "[backup] data_whole_keys: the data partition is not backed up whole");
         for name in &cfg.backup.system_images {
             ensure!(!name.is_empty() && !name.contains('/'), "[backup] system_images: {name} is not a partition's name");
             ensure!(!cfg.backup.efs.contains(name), "[backup] system_images: {name} is in efs too");
@@ -1204,10 +1221,15 @@ mod tests {
         let cfg = DeviceConfig::parse(include_str!("../../../devices/r8q.toml")).unwrap();
         assert_eq!(cfg.backup.system_images, ["prism"]);
         assert!(["omr", "optics"].iter().all(|p| cfg.backup.efs.iter().any(|e| e == p)), "held, so backed up only, as EFS is");
-        assert!(DeviceConfig::parse("[device]\ncodename = \"x\"\n").unwrap().backup.system_images.is_empty());
+        assert!(cfg.backup.data_whole);
+        assert_eq!(cfg.backup.data_whole_keys, ["keydata", "keyrefuge", "keystore"]);
+        let plain = DeviceConfig::parse("[device]\ncodename = \"x\"\n").unwrap();
+        assert!(plain.backup.system_images.is_empty() && !plain.backup.data_whole && plain.backup.data_whole_keys.is_empty());
         for xiaomi in [include_str!("../../../devices/houji.toml"), include_str!("../../../devices/shennong.toml")] {
-            assert!(DeviceConfig::parse(xiaomi).unwrap().backup.system_images.is_empty());
+            let cfg = DeviceConfig::parse(xiaomi).unwrap();
+            assert!(cfg.backup.system_images.is_empty() && !cfg.backup.data_whole, "file by file, as before");
         }
+        assert!(DeviceConfig::parse("[device]\ncodename = \"x\"\n[backup]\ndata_whole_keys = [\"k\"]\n").is_err(), "keys only with the data partition whole");
         assert!(DeviceConfig::parse("[device]\ncodename = \"x\"\n[backup]\nsystem_images = [\"a/b\"]\n").is_err());
         assert!(DeviceConfig::parse("[device]\ncodename = \"x\"\n[backup]\nefs = [\"p\"]\nsystem_images = [\"p\"]\n").is_err());
     }

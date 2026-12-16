@@ -150,6 +150,7 @@ other_phone = "Diese Sicherung stammt von einem anderen Gerät ({device}) und ka
 resized = "{name} hat nicht mehr die Größe wie bei der Sicherung, das System wurde also vielleicht aktualisiert. Die Systempartitionen der Sicherung können nicht auf das aktuelle System wiederhergestellt werden."
 held = "{name} enthält die Identität und Netzeinstellungen des Telefons, und dieses Recovery schreibt nie darauf. Lassen Sie es bei der Wiederherstellung weg."
 older_android = "Die data-Partition dieser Sicherung stammt von Android {was}, und auf diesem Telefon läuft Android {now}. Ein älteres Android kann sie nicht lesen, sie kann deshalb nicht wiederhergestellt werden."
+changed = "Die data-Partition dieses Backups lässt sich nur auf diesem Telefon im damaligen Zustand öffnen, und {what} hat sich seitdem geändert. Es wurde nichts geschrieben."
 
 [update.standing]
 records_unread = "Die Update-Einträge in /metadata sind nicht lesbar"
@@ -1016,6 +1017,7 @@ data_holds = "Apps und ihre Daten, Konten und Einstellungen, mit dem Android-Ord
 data_holds_locked = "Apps und ihre Daten, Konten und Einstellungen, mit dem Android-Ordner des internen Speichers, ohne Displaysperre und Fingerabdrücke. Zuerst entschlüsseln"
 media_holds = "Fotos, Videos, Downloads und deine anderen Dateien, ohne die Ordner Android und Skyward/backups"
 media_holds_locked = "Fotos, Videos, Downloads und deine anderen Dateien, ohne die Ordner Android und Skyward/backups. Zuerst entschlüsseln"
+data_holds_whole = "Die ganze data-Partition so, wie das Telefon sie speichert, verschlüsselt und mit ihrem Schlüssel: Apps, Dateien, Konten, Displaysperre und Fingerabdrücke. Sie lässt sich nur auf dieses Telefon im damaligen Zustand zurückspielen, zusammen mit den Boot- und Systempartitionen"
 modem_holds = "IMEI, Modem-Einstellungen und Sensorkalibrierung"
 save_to = "Speichern in"
 free = "{free} frei"
