@@ -3644,6 +3644,7 @@ impl Pages<'_> {
             android: self.info.android.clone(),
             efs: self.cfg.backup.efs.clone(),
             skipped: self.cfg.backup.data_skipped.clone(),
+            system_images: self.cfg.backup.system_images.clone(),
         };
         self.backuper = Some(backup::Worker::start(backup::Task::Backup(task))?);
         self.app.backup_started(false, place, verify);
@@ -3664,6 +3665,7 @@ impl Pages<'_> {
             device: self.cfg.device.codename.clone(),
             android: self.info.android.clone(),
             skipped: self.cfg.backup.data_skipped.clone(),
+            system_images: self.cfg.backup.system_images.clone(),
             detach: detach(self.programs.to_vec()),
         };
         self.backuper = Some(backup::Worker::start(backup::Task::Restore(task))?);

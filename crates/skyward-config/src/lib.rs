@@ -272,6 +272,12 @@ pub struct Backup {
     /// A `*` stands for any one name.
     #[serde(default)]
     pub data_skipped: Vec<String>,
+    /// Partitions outside super that hold part of the installed system, as
+    /// the Galaxy S20 FE's `prism` (its carrier settings, which its ROM zip
+    /// writes beside super): backed up and restored whole with the system,
+    /// by their names. None on a phone that names none.
+    #[serde(default)]
+    pub system_images: Vec<String>,
 }
 
 /// What erasing on the wipe page takes in beyond the places every Android
@@ -695,6 +701,10 @@ impl DeviceConfig {
         }
         for name in &cfg.backup.efs {
             ensure!(!name.is_empty() && !name.contains('/'), "[backup] efs: {name} is not a partition's name");
+        }
+        for name in &cfg.backup.system_images {
+            ensure!(!name.is_empty() && !name.contains('/'), "[backup] system_images: {name} is not a partition's name");
+            ensure!(!cfg.backup.efs.contains(name), "[backup] system_images: {name} is in efs too");
         }
         if let Some(start) = cfg.display.start_brightness {
             ensure!((0.02..=1.0).contains(&start), "[display] start_brightness: {start} is not a share of the normal maximum from 0.02 to 1");
@@ -1187,6 +1197,19 @@ mod tests {
             let cfg = DeviceConfig::parse(xiaomi).unwrap();
             assert!(!cfg.wipe.data_made_here && !cfg.wipe.careful_reset);
         }
+    }
+
+    #[test]
+    fn only_a_phone_that_names_them_backs_up_partitions_of_its_system_outside_super() {
+        let cfg = DeviceConfig::parse(include_str!("../../../devices/r8q.toml")).unwrap();
+        assert_eq!(cfg.backup.system_images, ["prism"]);
+        assert!(["omr", "optics"].iter().all(|p| cfg.backup.efs.iter().any(|e| e == p)), "held, so backed up only, as EFS is");
+        assert!(DeviceConfig::parse("[device]\ncodename = \"x\"\n").unwrap().backup.system_images.is_empty());
+        for xiaomi in [include_str!("../../../devices/houji.toml"), include_str!("../../../devices/shennong.toml")] {
+            assert!(DeviceConfig::parse(xiaomi).unwrap().backup.system_images.is_empty());
+        }
+        assert!(DeviceConfig::parse("[device]\ncodename = \"x\"\n[backup]\nsystem_images = [\"a/b\"]\n").is_err());
+        assert!(DeviceConfig::parse("[device]\ncodename = \"x\"\n[backup]\nefs = [\"p\"]\nsystem_images = [\"p\"]\n").is_err());
     }
 
     #[test]

@@ -114,7 +114,12 @@ careful_reset = true
 [backup]
 # The SM-G781B's 5G modem keeps its own settings in the mdm1m9kefs partitions, which the SM-G780G has too.
 # Backed up only: the guard holds every one of these, and a restore refuses them before writing anything.
-efs = ["efs", "sec_efs", "persist", "modemst1", "modemst2", "fsg", "fsc", "mdm1m9kefs1", "mdm1m9kefs2", "mdm1m9kefs3", "mdm1m9kefsc"]
+# omr and optics (Samsung's carrier and region settings, 50 and 30 MB) are backed up here as OrangeFox backs them up;
+# the guard holds them, so they are refused on restore, as EFS is.
+efs = ["efs", "sec_efs", "persist", "modemst1", "modemst2", "fsg", "fsc", "mdm1m9kefs1", "mdm1m9kefs2", "mdm1m9kefs3", "mdm1m9kefsc", "omr", "optics"]
+# prism (800 MB) holds the carrier settings the ROM zip writes beside super, so it is backed up and restored with
+# the system, as OrangeFox's "Prism Image" is.
+system_images = ["prism"]
 
 # measured (2026-12-10, first boot of the A1 image): Samsung's stock recovery loads /sepolicy with no
 # permissive domain, and the recovery domain may not make a file in the ramdisk. Skyward stopped at its

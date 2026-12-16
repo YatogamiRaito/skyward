@@ -150,6 +150,8 @@ pub struct BackupTask {
     /// keeps in step, which a backup leaves out.
     pub efs: Vec<String>,
     pub skipped: Vec<String>,
+    /// The phone's partitions outside super that go with its system.
+    pub system_images: Vec<String>,
 }
 
 pub struct RestoreTask {
@@ -162,6 +164,9 @@ pub struct RestoreTask {
     /// What of the data partition the phone's own secure world keeps in
     /// step, which a restore leaves as it is.
     pub skipped: Vec<String>,
+    /// The phone's partitions outside super that go with its system, each
+    /// restored whole by its name.
+    pub system_images: Vec<String>,
     /// What has to happen before the slot's partitions in super are written
     /// over, as before an update.
     pub detach: skyward_install::Detach,
@@ -454,6 +459,13 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<(P
         for (base, size) in logical_sizes(slot)?.into_iter().filter(|(_, size)| *size > 0) {
             plan.push((Part::System, base.clone(), Source::Logical(base), size));
         }
+        // What of the system the phone keeps outside super, whole.
+        for name in &t.system_images {
+            let device = partition(name);
+            ensure!(device.exists(), "the phone has no partition {name}");
+            let size = skyward_block::size_bytes(&device)?;
+            plan.push((Part::System, name.clone(), Source::Block(device), size));
+        }
     }
     if data {
         let (bytes, entries) = archive::measure(Path::new(DATA), &skipped, cancel).context("measure the data partition's files")?;
@@ -632,6 +644,15 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
                 let size = skyward_block::size_bytes(&device)?;
                 ensure!(size == item.stored.size, "{} holds {size} bytes, and its backup {}", device.display(), item.stored.size);
             }
+            Part::System if t.system_images.contains(&item.name) => {
+                let device = partition(&item.name);
+                ensure!(device.exists(), "the phone has no partition {}", device.display());
+                if skyward_block::guard::check(&device).is_err() {
+                    return Err(Refusal::Held(item.name.clone()).into());
+                }
+                let size = skyward_block::size_bytes(&device)?;
+                ensure!(size == item.stored.size, "{} holds {size} bytes, and its backup {}", device.display(), item.stored.size);
+            }
             Part::System => {
                 let size = sizes.iter().find(|(base, _)| *base == item.name).map(|(_, size)| *size);
                 if size != Some(item.stored.size) {
@@ -662,7 +683,8 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
         let mut telling = Telling::new(tell, k, item.stored.size, true);
         check(&t.folder, &item.stored, cancel, &mut telling).with_context(|| format!("check {}", item.name))?;
     }
-    for item in items.iter().filter(|i| matches!(i.part, Part::Boot | Part::Efs)) {
+    let whole = |i: &Item| matches!(i.part, Part::Boot | Part::Efs) || (i.part == Part::System && t.system_images.contains(&i.name));
+    for item in items.iter().filter(|i| whole(i)) {
         let device = target(item, slot);
         for point in mount::points_of(skyward_block::devnum(&device)?)? {
             mount::umount(&point).with_context(|| format!("{} is in use at {}", device.display(), point.display()))?;
@@ -685,6 +707,10 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
             Part::Boot | Part::Efs => {
                 let mut telling = Telling::new(tell, k, item.stored.size * 2, false);
                 write_image(&target(item, slot), &t.folder, &item.stored, &mut telling)?;
+            }
+            Part::System if whole(item) => {
+                let mut telling = Telling::new(tell, k, item.stored.size * 2, false);
+                write_image(&partition(&item.name), &t.folder, &item.stored, &mut telling)?;
             }
             Part::System => {
                 let mut telling = Telling::new(tell, k, item.stored.size * 2, false);
@@ -837,7 +863,7 @@ fn empty_apps_folders(storage: &Path) -> Result<()> {
 /// The partition a part of a backup goes back to.
 fn target(item: &Item, slot: Option<Slot>) -> PathBuf {
     match item.part {
-        Part::Efs => partition(&item.name),
+        Part::Efs | Part::System => partition(&item.name),
         _ => partition(&format!("{}{}", item.name, slot.map_or("", |s| s.suffix()))),
     }
 }
