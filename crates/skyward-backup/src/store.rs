@@ -28,84 +28,160 @@ pub struct Stored {
     pub sha256: String,
 }
 
-/// Files in `folder` named `<name>.000` on, each cut at `limit` bytes and
-/// given what `ownership` says.
-struct Files {
-    folder: PathBuf,
-    name: String,
+/// Where the files of a backup being made go, one after another.
+pub trait Shelf {
+    /// The most one file holds.
+    fn limit(&self) -> u64;
+
+    /// Begin the file `name`; the one before it has ended.
+    fn begin(&mut self, name: &str) -> io::Result<()>;
+
+    /// Put `bytes` into the file begun last, as many as go at once.
+    fn put(&mut self, bytes: &[u8]) -> io::Result<usize>;
+
+    /// The file begun last is whole, and kept for good.
+    fn end(&mut self) -> io::Result<()>;
+
+    /// Put `text` on it as the file `name`.
+    fn put_text(&mut self, name: &str, text: &str) -> io::Result<()> {
+        self.begin(name)?;
+        let mut left = text.as_bytes();
+        while !left.is_empty() {
+            match self.put(left)? {
+                0 => return Err(io::ErrorKind::WriteZero.into()),
+                n => left = &left[n..],
+            }
+        }
+        self.end()
+    }
+}
+
+/// Where the files of a backup made are read from.
+pub trait Shelved {
+    /// The file `name`, from its start.
+    fn open(&self, name: &str) -> io::Result<Box<dyn Read + Send + '_>>;
+}
+
+/// A backup's files in a folder of their own, each given what `ownership`
+/// says and written to the storage as it ends.
+pub struct Folder {
+    at: PathBuf,
     ownership: Ownership,
     limit: u64,
     open: Option<File>,
+}
+
+impl Folder {
+    pub fn new(at: &Path, ownership: Ownership) -> Folder {
+        Folder { at: at.to_path_buf(), ownership, limit: FILE_BYTES, open: None }
+    }
+}
+
+impl Shelf for Folder {
+    fn limit(&self) -> u64 {
+        self.limit
+    }
+
+    fn begin(&mut self, name: &str) -> io::Result<()> {
+        self.open = Some(skyward_files::make_file(&self.at.join(name), self.ownership).map_err(io::Error::other)?);
+        Ok(())
+    }
+
+    fn put(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.open.as_mut().expect("a file was begun").write(bytes)
+    }
+
+    fn end(&mut self) -> io::Result<()> {
+        self.open.take().expect("a file was begun").sync_all()
+    }
+}
+
+/// The folder of a backup made.
+impl Shelved for PathBuf {
+    fn open(&self, name: &str) -> io::Result<Box<dyn Read + Send + '_>> {
+        let path = self.join(name);
+        let file = File::open(&path).map_err(|e| io::Error::new(e.kind(), format!("open {}: {e}", path.display())))?;
+        Ok(Box::new(file))
+    }
+}
+
+/// The files of one part, named `<name>.000` on, each cut at the most one
+/// holds on its shelf.
+struct Files<'a> {
+    shelf: &'a mut dyn Shelf,
+    name: String,
+    limit: u64,
+    begun: bool,
     in_open: u64,
     names: Vec<String>,
     written: u64,
 }
 
-impl Files {
-    /// Write the file open to the storage, and make the next one.
+impl Files<'_> {
+    /// End the file begun last, and begin the next one.
     fn next(&mut self) -> io::Result<()> {
-        if let Some(full) = self.open.take() {
-            full.sync_all()?;
-        }
+        self.end()?;
         let name = format!("{}.{:03}", self.name, self.names.len());
-        let file = skyward_files::make_file(&self.folder.join(&name), self.ownership).map_err(io::Error::other)?;
+        self.shelf.begin(&name)?;
         self.names.push(name);
-        self.open = Some(file);
+        self.begun = true;
         self.in_open = 0;
         Ok(())
     }
 
-    /// Write what is left to the storage, and give the names of the files.
+    fn end(&mut self) -> io::Result<()> {
+        match std::mem::take(&mut self.begun) {
+            true => self.shelf.end(),
+            false => Ok(()),
+        }
+    }
+
+    /// End the last file, and give the names of the files with the bytes in
+    /// them all. A part that holds nothing has a file as well.
     fn finish(mut self) -> io::Result<(Vec<String>, u64)> {
-        if self.open.is_none() {
+        if self.names.is_empty() {
             self.next()?;
         }
-        if let Some(last) = self.open.take() {
-            last.sync_all()?;
-        }
+        self.end()?;
         Ok((self.names, self.written))
     }
 }
 
-impl Write for Files {
+impl Write for Files<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.open.is_none() || self.in_open == self.limit {
+        if !self.begun || self.in_open == self.limit {
             self.next()?;
         }
         let room = (self.limit - self.in_open).min(buf.len() as u64) as usize;
-        let n = self.open.as_mut().expect("a file is open").write(&buf[..room])?;
+        let n = self.shelf.put(&buf[..room])?;
         self.in_open += n as u64;
         self.written += n as u64;
         Ok(n)
     }
 
+    /// Each file is written out as it ends.
     fn flush(&mut self) -> io::Result<()> {
-        self.open.as_mut().map_or(Ok(()), |f| f.flush())
+        Ok(())
     }
 }
 
-enum Sink {
-    Plain(Files),
-    Lz4(FrameEncoder<Files>),
+enum Sink<'a> {
+    Plain(Files<'a>),
+    Lz4(FrameEncoder<Files<'a>>),
 }
 
 /// A part being written to its files.
-pub struct Writer {
-    sink: Sink,
+pub struct Writer<'a> {
+    sink: Sink<'a>,
     digest: Sha256,
     size: u64,
 }
 
-impl Writer {
-    /// Begin the part called `name` in the backup's `folder`, its files
-    /// given what `ownership` says.
-    pub fn create(folder: &Path, name: &str, compress: bool, ownership: Ownership) -> Writer {
-        Writer::cut_at(folder, name, compress, ownership, FILE_BYTES)
-    }
-
-    fn cut_at(folder: &Path, name: &str, compress: bool, ownership: Ownership, limit: u64) -> Writer {
-        let files =
-            Files { folder: folder.to_path_buf(), name: name.into(), ownership, limit, open: None, in_open: 0, names: Vec::new(), written: 0 };
+impl<'a> Writer<'a> {
+    /// Begin the part called `name` among the backup's files on `shelf`.
+    pub fn create(shelf: &'a mut dyn Shelf, name: &str, compress: bool) -> Writer<'a> {
+        let limit = shelf.limit();
+        let files = Files { shelf, name: name.into(), limit, begun: false, in_open: 0, names: Vec::new(), written: 0 };
         let sink = match compress {
             true => {
                 let info = FrameInfo::new().block_size(BlockSize::Max4MB).content_checksum(true);
@@ -127,7 +203,7 @@ impl Writer {
     }
 }
 
-impl Write for Writer {
+impl Write for Writer<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let n = match &mut self.sink {
             Sink::Plain(files) => files.write(buf)?,
@@ -147,14 +223,14 @@ impl Write for Writer {
 }
 
 /// A part's files read one after another, as one.
-struct Joined {
-    folder: PathBuf,
+struct Joined<'a> {
+    from: &'a dyn Shelved,
     names: Vec<String>,
     next: usize,
-    open: Option<BufReader<File>>,
+    open: Option<BufReader<Box<dyn Read + Send + 'a>>>,
 }
 
-impl Read for Joined {
+impl Read for Joined<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
             if let Some(file) = &mut self.open {
@@ -164,9 +240,7 @@ impl Read for Joined {
                 }
             }
             let Some(name) = self.names.get(self.next) else { return Ok(0) };
-            let path = self.folder.join(name);
-            let file = File::open(&path).map_err(|e| io::Error::new(e.kind(), format!("open {}: {e}", path.display())))?;
-            self.open = Some(BufReader::with_capacity(1 << 20, file));
+            self.open = Some(BufReader::with_capacity(1 << 20, self.from.open(name)?));
             self.next += 1;
         }
     }
@@ -174,16 +248,17 @@ impl Read for Joined {
 
 /// A part read back from its files, what it holds counted and digested as
 /// it goes.
-pub struct Reader {
-    source: Box<dyn Read + Send>,
+pub struct Reader<'a> {
+    source: Box<dyn Read + 'a>,
     digest: Sha256,
     size: u64,
 }
 
-impl Reader {
-    pub fn open(folder: &Path, stored: &Stored) -> Reader {
-        let joined = Joined { folder: folder.to_path_buf(), names: stored.files.clone(), next: 0, open: None };
-        let source: Box<dyn Read + Send> = match stored.compressed {
+impl<'a> Reader<'a> {
+    /// The part `stored` among the backup's files in `from`.
+    pub fn open(from: &'a dyn Shelved, stored: &Stored) -> Reader<'a> {
+        let joined = Joined { from, names: stored.files.clone(), next: 0, open: None };
+        let source: Box<dyn Read + 'a> = match stored.compressed {
             true => Box::new(FrameDecoder::new(joined)),
             false => Box::new(joined),
         };
@@ -199,7 +274,7 @@ impl Reader {
     }
 }
 
-impl Read for Reader {
+impl Read for Reader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.source.read(buf)?;
         self.digest.update(&buf[..n]);
@@ -239,6 +314,11 @@ mod tests {
         at
     }
 
+    /// A folder whose files are cut at `limit` bytes.
+    fn folder(at: &Path, limit: u64) -> Folder {
+        Folder { limit, ..Folder::new(at, Ownership::Kept) }
+    }
+
     /// Bytes that compress some way but not all the way.
     fn sample(n: usize) -> Vec<u8> {
         (0..n).map(|i| (i % 251) as u8 ^ (i / 997) as u8).collect()
@@ -250,7 +330,8 @@ mod tests {
         for compress in [false, true] {
             let name = if compress { "packed" } else { "plain" };
             let held = sample(2_500);
-            let mut w = Writer::cut_at(&at, name, compress, Ownership::Kept, 1_000);
+            let mut shelf = folder(&at, 1_000);
+            let mut w = Writer::create(&mut shelf, name, compress);
             w.write_all(&held).unwrap();
             let stored = w.finish().unwrap();
             assert_eq!((stored.size, stored.compressed), (2_500, compress));
@@ -270,7 +351,8 @@ mod tests {
     #[test]
     fn a_part_that_changed_after_it_was_stored_fails_its_check() {
         let at = scratch("changed");
-        let mut w = Writer::cut_at(&at, "boot", false, Ownership::Kept, 1_000);
+        let mut shelf = folder(&at, 1_000);
+        let mut w = Writer::create(&mut shelf, "boot", false);
         w.write_all(&sample(1_500)).unwrap();
         let stored = w.finish().unwrap();
         let second = at.join("boot.001");
@@ -290,7 +372,8 @@ mod tests {
     fn what_is_read_back_digests_as_the_part_was_stored() {
         let at = scratch("digest");
         let held = sample(3_000);
-        let mut w = Writer::cut_at(&at, "dtbo", true, Ownership::Kept, 1_000);
+        let mut shelf = folder(&at, 1_000);
+        let mut w = Writer::create(&mut shelf, "dtbo", true);
         w.write_all(&held).unwrap();
         let stored = w.finish().unwrap();
         // A partition is larger than what went into it; only the part's
@@ -309,7 +392,7 @@ mod tests {
     #[test]
     fn an_empty_part_still_has_a_file() {
         let at = scratch("empty");
-        let stored = Writer::cut_at(&at, "fsc", true, Ownership::Kept, 1_000).finish().unwrap();
+        let stored = Writer::create(&mut folder(&at, 1_000), "fsc", true).finish().unwrap();
         assert_eq!(stored.files, ["fsc.000"]);
         let mut r = Reader::open(&at, &stored);
         assert_eq!(io::copy(&mut r, &mut io::sink()).unwrap(), 0);

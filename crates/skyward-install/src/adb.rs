@@ -1,6 +1,8 @@
 //! The phone's side of the adb protocol, as much as `adb sideload` needs:
 //! the connection handshake, the sideload-host stream, and the block
-//! requests that pull a package from the computer a piece at a time.
+//! requests that pull a package from the computer a piece at a time; and
+//! a stream read and written as a service wants, which `adb pull` goes over
+//! ([`crate::pull`]).
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -41,6 +43,9 @@ const READ_CHUNK: usize = 16 * 1024;
 pub const MIN_BLOCK: u32 = 4096;
 pub const MAX_BLOCK: u32 = 4 << 20;
 pub const MAX_BLOCKS: u64 = 1 << 18;
+
+/// How many blocks a request can name in its eight digits.
+const NAMED_BLOCKS: u64 = 100_000_000;
 
 /// The stream this side opens; the only one there is.
 const LOCAL_ID: u32 = 1;
@@ -189,9 +194,10 @@ pub fn checksum(data: &[u8]) -> u32 {
 }
 
 /// The modes the phone tells the computer it is in: waiting for `adb
-/// sideload`, or for `adb rescue`.
+/// sideload`, for `adb rescue`, or for a backup to be taken or given.
 pub const SIDELOAD: &str = "sideload";
 pub const RESCUE: &str = "rescue";
+pub const RECOVERY: &str = "recovery";
 
 /// What the phone answers the computer's CNXN with: the mode it is in, and
 /// which product it is.
@@ -253,13 +259,23 @@ impl Offer {
 
     /// Whether the package can be served as offered.
     pub fn check(&self) -> Result<(), Error> {
+        self.check_file()?;
+        if self.blocks() > MAX_BLOCKS {
+            return Err(Error::Protocol(format!("{} blocks", self.blocks())));
+        }
+        Ok(())
+    }
+
+    /// Whether it can be read as a file, no hash of its blocks kept: one as
+    /// large as a whole phone, up to the last block a request can name.
+    pub fn check_file(&self) -> Result<(), Error> {
         if self.size == 0 {
             return Err(Error::Protocol("an empty package".into()));
         }
         if !(MIN_BLOCK..=MAX_BLOCK).contains(&self.block_size) {
             return Err(Error::Protocol(format!("a block size of {} bytes", self.block_size)));
         }
-        if self.blocks() > MAX_BLOCKS {
+        if self.blocks() > NAMED_BLOCKS {
             return Err(Error::Protocol(format!("{} blocks", self.blocks())));
         }
         Ok(())
@@ -283,6 +299,8 @@ pub enum Service {
     /// `rescue-wipe:<target>:<size>`: erase what `target` names, the
     /// answer padded to `size` bytes.
     RescueWipe { target: String, size: usize },
+    /// `sync:`: take files from the phone, as `adb pull` does.
+    Sync,
     /// `reboot:<target>`: leave for that target, or for the system where
     /// it is empty.
     Reboot(String),
@@ -311,6 +329,9 @@ pub fn service(payload: &[u8]) -> Service {
     }
     if name.starts_with("sideload:") {
         return Service::Sideload;
+    }
+    if name == "sync:" {
+        return Service::Sync;
     }
     Service::Other(name)
 }
@@ -483,9 +504,16 @@ pub struct Connection<L> {
     chunk: Vec<u8>,
     version: u32,
     banner: Vec<u8>,
+    /// The largest payload the computer takes, as its CNXN said.
+    payload: usize,
     /// Whether the computer delays acknowledgements too, as its CNXN said.
     delayed: bool,
     stream: Option<Stream>,
+    /// Whether the service on the stream reads what the computer says, and
+    /// what it said and the service has not read yet. What comes on any
+    /// other stream is only ever blocks asked for.
+    talks: bool,
+    said: VecDeque<u8>,
     /// The package the computer serves, once it has offered one: how many
     /// blocks there are to ask ahead for.
     offer: Option<Offer>,
@@ -527,8 +555,11 @@ impl<L: Link> Connection<L> {
             chunk: vec![0; READ_CHUNK],
             version: VERSION,
             banner,
+            payload: MAX_PAYLOAD as usize,
             delayed: false,
             stream: None,
+            talks: false,
+            said: VecDeque::new(),
             offer: None,
             asked: VecDeque::new(),
             arrived: Vec::new(),
@@ -603,6 +634,16 @@ impl<L: Link> Connection<L> {
         &self.link
     }
 
+    pub fn link_mut(&mut self) -> &mut L {
+        &mut self.link
+    }
+
+    /// The most one write on a stream carries: what the computer takes in
+    /// one payload.
+    pub fn payload(&self) -> usize {
+        self.payload
+    }
+
     /// Fill the inbox to `n` bytes. USB transfers end where the computer
     /// ended its write, so a read can bring part of a packet, several, or
     /// nothing at all.
@@ -654,6 +695,8 @@ impl<L: Link> Connection<L> {
             return Err(Error::Protocol(format!("version {:#010x}", cnxn.arg0)));
         }
         self.version = cnxn.arg0.min(VERSION);
+        // The first adb took 4 KiB; none takes less.
+        self.payload = cnxn.arg1.clamp(4096, MAX_PAYLOAD) as usize;
         self.delayed = offers(&self.banner, DELAYED_ACK) && offers(&cnxn.payload, DELAYED_ACK);
         self.stream = None;
         self.offer = None;
@@ -785,8 +828,18 @@ impl<L: Link> Connection<L> {
     /// goes over it.
     pub fn take(&mut self, opened: Opened) -> Result<(), Error> {
         let room = self.delayed.then_some(i64::from(opened.window));
+        self.talks = false;
         self.stream = Some(Stream::new(opened.remote, room));
         self.send(&self.okay(opened.remote, WINDOW))
+    }
+
+    /// Take the stream of a service that reads what the computer says on
+    /// it, with [`read_stream`](Connection::read_stream).
+    pub fn take_talking(&mut self, opened: Opened) -> Result<(), Error> {
+        self.take(opened)?;
+        self.talks = true;
+        self.said.clear();
+        Ok(())
     }
 
     /// Close a stream the computer opened for a service not served.
@@ -889,15 +942,30 @@ impl<L: Link> Connection<L> {
         self.arrived.len() - self.arrived_at
     }
 
-    /// Write on the stream once the computer has taken the last write. The
-    /// blocks asked for ahead may come meanwhile, and are kept.
-    fn write_stream(&mut self, data: &[u8]) -> Result<(), Error> {
+    /// The next `len` bytes the computer says on the stream, which was
+    /// taken with [`take_talking`](Connection::take_talking).
+    pub fn read_stream(&mut self, len: usize) -> Result<Vec<u8>, Error> {
+        while self.said.len() < len {
+            match self.incoming()? {
+                Incoming::Ready(given) => self.mark_writable(given),
+                Incoming::Data(data) => self.said.extend(data),
+            }
+        }
+        Ok(self.said.drain(..len).collect())
+    }
+
+    /// Write on the stream once the computer has taken the last write, at
+    /// most [`payload`](Connection::payload) bytes. The blocks asked for
+    /// ahead may come meanwhile, and are kept, as is what the computer says
+    /// to a service.
+    pub fn write_stream(&mut self, data: &[u8]) -> Result<(), Error> {
         loop {
             match self.stream {
                 None => return Err(Error::Closed),
                 Some(s) if s.may_write() => break,
                 Some(_) => match self.incoming()? {
                     Incoming::Ready(given) => self.mark_writable(given),
+                    Incoming::Data(data) if self.talks => self.said.extend(data),
                     Incoming::Data(data) => self.arrive(data)?,
                 },
             }

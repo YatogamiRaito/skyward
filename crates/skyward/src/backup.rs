@@ -3,7 +3,7 @@
 
 use anyhow::{ensure, Context, Result};
 use skyward_backup::archive::{self, Others, Skipped, Unread};
-use skyward_backup::store::{self, Reader, Stored, Writer};
+use skyward_backup::store::{self, Reader, Shelf, Shelved, Stored, Writer};
 use skyward_backup::{Item, Manifest, Part, Whole, FOLDER, FORMAT, FORMAT_WITHOUT_STORAGE, WHOLE_DATA};
 use skyward_block::{mount, BY_NAME};
 use skyward_crypto::data::SHARED_STORAGE;
@@ -488,9 +488,79 @@ impl Drop for Released {
     }
 }
 
-/// Make the backup: gives its folder, and what of the phone's files did
-/// not read and so is not in it.
+/// What a backup goes through, found before anything of it is written.
+struct Planned {
+    slot: Option<Slot>,
+    /// Each part, by what it is and its name, where it is read from, and
+    /// the bytes it holds.
+    plan: Vec<(Part, String, Source, u64)>,
+    /// What the parts' files take uncompressed, and what all but the data
+    /// partition whole take at the least.
+    needed: u64,
+    least: u64,
+    compress: bool,
+    /// Whether the data partition's files are backed up, and so the key
+    /// they are encrypted with recorded.
+    data_files: bool,
+    /// The phone the data partition backed up whole is bound to.
+    whole_of: Option<Whole>,
+    skipped: Skipped,
+    storage_skipped: Skipped,
+    /// /metadata, taken off while it is read whole, and mounted again as
+    /// this is let go.
+    _released: Vec<Released>,
+}
+
+/// Make the backup in a folder of its own on the phone or a USB drive:
+/// gives its folder, and what of the phone's files did not read and so is
+/// not in it.
 fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<(PathBuf, Vec<Unread>)> {
+    let planned = plan(&t, cancel)?;
+    let free = free_bytes(&t.into)?;
+    let (compress, needed, least) = (planned.compress, planned.needed, planned.least);
+    if (!compress && needed > free) || (planned.whole_of.is_some() && least > free) {
+        return Err(Refusal::Room { needed: if compress { least } else { needed }, free }.into());
+    }
+    if let Some(at) = &t.remount {
+        mount::remount_writable(at, true)?;
+    }
+    let folder = t.into.join(&t.stamp);
+    let made = (|| -> Result<Vec<Unread>> {
+        skyward_files::make_folders(&folder, t.ownership)?;
+        let mut shelf = store::Folder::new(&folder, t.ownership);
+        let (items, left_out) = make(&planned, &mut shelf, tell, cancel)?;
+        if t.verify {
+            for (k, item) in items.iter().enumerate() {
+                let mut telling = Telling::new(tell, k, item.stored.size, true);
+                check(&folder, &item.stored, cancel, &mut telling).with_context(|| format!("check {}", item.name))?;
+            }
+        }
+        manifest_of(&t, &planned, items)?.write(&mut shelf)?;
+        unsafe { libc::sync() };
+        Ok(left_out)
+    })();
+    // A backup that did not finish is not left half made.
+    let made = match made {
+        Err(e) if folder.exists() => match fs::remove_dir_all(&folder) {
+            Ok(()) => Err(e),
+            Err(r) => Err(e.context(format!("taking away {} afterwards failed too: {r}", folder.display()))),
+        },
+        other => other,
+    };
+    drop(planned);
+    let left_out = if let Some(at) = &t.remount {
+        let read_only = mount::remount_writable(at, false);
+        let left_out = made?;
+        read_only?;
+        left_out
+    } else {
+        made?
+    };
+    Ok((folder, left_out))
+}
+
+/// Find what the backup `t` goes through, and make it ready to be read.
+fn plan(t: &BackupTask, cancel: &AtomicBool) -> Result<Planned> {
     // A phone without A/B slots keeps its partitions by their names alone,
     // and has no update snapshots and no second system.
     let slot = skyward_vab::current_slot()?;
@@ -586,107 +656,90 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<(P
     // blocks never written; all the rest has to fit at the least.
     let compress = t.compress || whole;
     needed += plan.iter().map(|p| p.3).sum::<u64>();
-    let free = free_bytes(&t.into)?;
     let least = plan.iter().filter(|p| !(p.0 == Part::Data && WHOLE_DATA.contains(&p.1.as_str()))).map(|p| p.3).sum::<u64>();
-    if (!compress && needed > free) || (whole && least > free) {
-        return Err(Refusal::Room { needed: if compress { least } else { needed }, free }.into());
-    }
-    tell(Event::Plan(plan.iter().map(|(_, name, _, size)| (name.clone(), *size)).collect()));
-    if let Some(at) = &t.remount {
-        mount::remount_writable(at, true)?;
-    }
-    let folder = t.into.join(&t.stamp);
-    let made = (|| -> Result<Vec<Unread>> {
-        skyward_files::make_folders(&folder, t.ownership)?;
-        let mut items: Vec<Item> = Vec::new();
-        let mut left_out = Vec::new();
-        for (k, (part, name, source, size)) in plan.iter().enumerate() {
-            let file = match (source, compress) {
-                (Source::Data | Source::Media, false) => format!("{name}.tar"),
-                (Source::Data | Source::Media, true) => format!("{name}.tar.lz4"),
-                (Source::Block(_) | Source::Logical(_), false) => format!("{name}.img"),
-                (Source::Block(_) | Source::Logical(_), true) => format!("{name}.img.lz4"),
-            };
-            let mut writer = Writer::create(&folder, &file, compress, t.ownership);
-            let mut telling = Telling::new(tell, k, *size, false);
-            let unread = match source {
-                Source::Block(device) => {
-                    let mut from = File::open(device).with_context(|| format!("open {}", device.display()))?;
-                    copy(&mut from, &mut writer, *size, cancel, &mut telling).with_context(|| format!("back up {name}"))?;
-                    Vec::new()
-                }
-                Source::Logical(base) => {
-                    let whole = map_logical(slot, base, &format!("skyward-backup-{base}"), true)?;
-                    let copied = File::open(&whole.device)
-                        .with_context(|| format!("open {}", whole.device.display()))
-                        .and_then(|mut from| copy(&mut from, &mut writer, whole.size, cancel, &mut telling));
-                    skyward_vab::unmap_whole(&whole)?;
-                    copied.with_context(|| format!("back up {name}"))?;
-                    Vec::new()
-                }
-                Source::Data => {
-                    let unread = archive::pack(Path::new(DATA), &skipped, &mut writer, cancel, &mut |done| telling.done(done))
-                        .context("back up the data partition's files")?;
-                    left_out.extend(on_the_phone(DATA, &unread));
-                    unread
-                }
-                Source::Media => {
-                    let unread = archive::pack(Path::new(SHARED_STORAGE), &storage_skipped, &mut writer, cancel, &mut |done| telling.done(done))
-                        .context("back up internal storage's files")?;
-                    left_out.extend(on_the_phone(SHARED_STORAGE, &unread));
-                    unread
-                }
-            };
-            items.push(Item { part: *part, name: name.clone(), stored: writer.finish()?, unread });
-        }
-        if t.verify {
-            for (k, item) in items.iter().enumerate() {
-                let mut telling = Telling::new(tell, k, item.stored.size, true);
-                check(&folder, &item.stored, cancel, &mut telling).with_context(|| format!("check {}", item.name))?;
-            }
-        }
-        let data_key = if data && !whole { Some(data_key()?) } else { None };
-        let manifest = Manifest {
-            format: Manifest::layout(&items),
-            device: t.device.clone(),
-            made: t.made,
-            slot: suffix.into(),
-            system: t.system.clone(),
-            android: t.android.clone(),
-            data_key,
-            name: t.name.as_deref().and_then(skyward_backup::label),
-            note: t.note.as_deref().and_then(skyward_backup::label),
-            whole: whole_of.clone(),
-            items,
+    Ok(Planned {
+        slot,
+        plan,
+        needed,
+        least,
+        compress,
+        data_files: data && !whole,
+        whole_of,
+        skipped,
+        storage_skipped,
+        _released: released,
+    })
+}
+
+/// Put each part planned on `shelf`, one after another: gives them, and
+/// what of the phone's files did not read and so is not in them.
+fn make(p: &Planned, shelf: &mut dyn Shelf, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<(Vec<Item>, Vec<Unread>)> {
+    tell(Event::Plan(p.plan.iter().map(|(_, name, _, size)| (name.clone(), *size)).collect()));
+    let mut items: Vec<Item> = Vec::new();
+    let mut left_out = Vec::new();
+    for (k, (part, name, source, size)) in p.plan.iter().enumerate() {
+        let file = match (source, p.compress) {
+            (Source::Data | Source::Media, false) => format!("{name}.tar"),
+            (Source::Data | Source::Media, true) => format!("{name}.tar.lz4"),
+            (Source::Block(_) | Source::Logical(_), false) => format!("{name}.img"),
+            (Source::Block(_) | Source::Logical(_), true) => format!("{name}.img.lz4"),
         };
-        manifest.write(&folder, t.ownership)?;
-        unsafe { libc::sync() };
-        Ok(left_out)
-    })();
-    // A backup that did not finish is not left half made.
-    let made = match made {
-        Err(e) if folder.exists() => match fs::remove_dir_all(&folder) {
-            Ok(()) => Err(e),
-            Err(r) => Err(e.context(format!("taking away {} afterwards failed too: {r}", folder.display()))),
-        },
-        other => other,
-    };
-    drop(released);
-    let left_out = if let Some(at) = &t.remount {
-        let read_only = mount::remount_writable(at, false);
-        let left_out = made?;
-        read_only?;
-        left_out
-    } else {
-        made?
-    };
-    Ok((folder, left_out))
+        let mut writer = Writer::create(&mut *shelf, &file, p.compress);
+        let mut telling = Telling::new(tell, k, *size, false);
+        let unread = match source {
+            Source::Block(device) => {
+                let mut from = File::open(device).with_context(|| format!("open {}", device.display()))?;
+                copy(&mut from, &mut writer, *size, cancel, &mut telling).with_context(|| format!("back up {name}"))?;
+                Vec::new()
+            }
+            Source::Logical(base) => {
+                let whole = map_logical(p.slot, base, &format!("skyward-backup-{base}"), true)?;
+                let copied = File::open(&whole.device)
+                    .with_context(|| format!("open {}", whole.device.display()))
+                    .and_then(|mut from| copy(&mut from, &mut writer, whole.size, cancel, &mut telling));
+                skyward_vab::unmap_whole(&whole)?;
+                copied.with_context(|| format!("back up {name}"))?;
+                Vec::new()
+            }
+            Source::Data => {
+                let unread = archive::pack(Path::new(DATA), &p.skipped, &mut writer, cancel, &mut |done| telling.done(done))
+                    .context("back up the data partition's files")?;
+                left_out.extend(on_the_phone(DATA, &unread));
+                unread
+            }
+            Source::Media => {
+                let unread = archive::pack(Path::new(SHARED_STORAGE), &p.storage_skipped, &mut writer, cancel, &mut |done| telling.done(done))
+                    .context("back up internal storage's files")?;
+                left_out.extend(on_the_phone(SHARED_STORAGE, &unread));
+                unread
+            }
+        };
+        items.push(Item { part: *part, name: name.clone(), stored: writer.finish()?, unread });
+    }
+    Ok((items, left_out))
+}
+
+/// What the backup `t`, planned as `p`, records of itself and its parts.
+fn manifest_of(t: &BackupTask, p: &Planned, items: Vec<Item>) -> Result<Manifest> {
+    Ok(Manifest {
+        format: Manifest::layout(&items),
+        device: t.device.clone(),
+        made: t.made,
+        slot: p.slot.map_or("", |s| s.suffix()).into(),
+        system: t.system.clone(),
+        android: t.android.clone(),
+        data_key: if p.data_files { Some(data_key()?) } else { None },
+        name: t.name.as_deref().and_then(skyward_backup::label),
+        note: t.note.as_deref().and_then(skyward_backup::label),
+        whole: p.whole_of.clone(),
+        items,
+    })
 }
 
 /// Read a part back from its files whole and see that it is what was
 /// stored.
-fn check(folder: &Path, stored: &Stored, cancel: &AtomicBool, telling: &mut Telling) -> Result<()> {
-    let mut reader = Reader::open(folder, stored);
+fn check(from: &dyn Shelved, stored: &Stored, cancel: &AtomicBool, telling: &mut Telling) -> Result<()> {
+    let mut reader = Reader::open(from, stored);
     copy(&mut reader, &mut io::sink(), stored.size, cancel, telling)?;
     let mut rest = Vec::new();
     reader.read_to_end(&mut rest).context("read")?;
@@ -714,11 +767,20 @@ impl<R: Read> Read for Counted<'_, R> {
     }
 }
 
+/// Restore the backup in the folder `t` names.
 fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<Vec<PathBuf>> {
     skyward_block::guard::writes_allowed("restoring a backup")?;
     let manifest = Manifest::read(&t.folder)?;
+    let folder = t.folder.clone();
+    restore_from(t, &folder, &manifest, tell, cancel)
+}
+
+/// Restore the backup `manifest` records, its files read from `from`:
+/// gives the folders a key of their own began in that it could not make.
+fn restore_from(t: RestoreTask, from: &dyn Shelved, manifest: &Manifest, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<Vec<PathBuf>> {
+    skyward_block::guard::writes_allowed("restoring a backup")?;
     if manifest.device != t.device {
-        return Err(Refusal::OtherPhone(manifest.device).into());
+        return Err(Refusal::OtherPhone(manifest.device.clone()).into());
     }
     if let Some(low) = skyward_install::low_charge_now()? {
         return Err(Refusal::LowCharge(low).into());
@@ -742,7 +804,7 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
     let super_whole = slot.is_none() && items.iter().any(|i| i.part == Part::System && i.name == SUPER);
     let sizes = if system && !super_whole { logical_sizes(slot)? } else { Vec::new() };
     if items.iter().any(|i| i.whole_data()) {
-        same_phone(&t, &manifest, &items)?;
+        same_phone(&t, manifest, &items)?;
     }
     for item in &items {
         match item.part {
@@ -803,7 +865,7 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
     // A damaged backup is not written anywhere.
     for (k, item) in items.iter().enumerate() {
         let mut telling = Telling::new(tell, k, item.stored.size, true);
-        check(&t.folder, &item.stored, cancel, &mut telling).with_context(|| format!("check {}", item.name))?;
+        check(from, &item.stored, cancel, &mut telling).with_context(|| format!("check {}", item.name))?;
     }
     let whole = |i: &Item| {
         matches!(i.part, Part::Boot | Part::Efs) || (i.part == Part::System && (t.system_images.contains(&i.name) || (i.name == SUPER && slot.is_none()))) || i.whole_data()
@@ -856,27 +918,27 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
         match item.part {
             Part::Boot | Part::Efs => {
                 let mut telling = Telling::new(tell, k, item.stored.size * 2, false);
-                write_image(&target(item, slot), &t.folder, &item.stored, false, &mut telling)?;
+                write_image(&target(item, slot), from, &item.stored, false, &mut telling)?;
             }
             Part::System if whole(item) => {
                 let mut telling = Telling::new(tell, k, item.stored.size * 2, false);
-                write_image(&partition(&item.name), &t.folder, &item.stored, false, &mut telling)?;
+                write_image(&partition(&item.name), from, &item.stored, false, &mut telling)?;
             }
             Part::Data if item.whole_data() => {
                 let mut telling = Telling::new(tell, k, item.stored.size * 2, false);
-                write_image(&partition(&item.name), &t.folder, &item.stored, true, &mut telling)?;
+                write_image(&partition(&item.name), from, &item.stored, true, &mut telling)?;
             }
             Part::System => {
                 let mut telling = Telling::new(tell, k, item.stored.size * 2, false);
                 let whole = map_logical(slot, &item.name, &format!("skyward-restore-{}", item.name), false)?;
-                let written = write_image(&whole.device, &t.folder, &item.stored, false, &mut telling);
+                let written = write_image(&whole.device, from, &item.stored, false, &mut telling);
                 skyward_vab::unmap_whole(&whole)?;
                 written?;
             }
             Part::Data | Part::Media => {
                 let mut telling = Telling::new(tell, k, item.stored.size, false);
                 let read = Cell::new(0);
-                let mut reader = Reader::open(&t.folder, &item.stored);
+                let mut reader = Reader::open(from, &item.stored);
                 let from = Counted { inner: &mut reader, read: &read };
                 let mut progress = |_: u64| telling.done(read.get());
                 let mut gone = match item.part {
@@ -1188,9 +1250,9 @@ impl Read for ReadBack<'_> {
 /// from the storage and see that it holds what was stored: twice the
 /// part's bytes, told as they go. Where `thin`, what of it holds nothing is
 /// given back to the storage rather than written.
-fn write_image(device: &Path, folder: &Path, stored: &Stored, thin: bool, telling: &mut Telling) -> Result<()> {
+fn write_image(device: &Path, from: &dyn Shelved, stored: &Stored, thin: bool, telling: &mut Telling) -> Result<()> {
     skyward_block::guard::check(device)?;
-    let mut reader = Reader::open(folder, stored);
+    let mut reader = Reader::open(from, stored);
     let mut out = OpenOptions::new().write(true).open(device).with_context(|| format!("open {}", device.display()))?;
     let written = match thin {
         true => copy_thin(&mut reader, &out, stored.size, telling),

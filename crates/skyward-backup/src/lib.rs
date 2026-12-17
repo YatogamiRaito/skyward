@@ -2,13 +2,13 @@
 //! the files each of its parts is kept in.
 
 pub mod archive;
+pub mod packed;
 pub mod store;
 
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use skyward_files::Ownership;
-use std::io::Write;
 use std::path::Path;
+use store::Shelf;
 
 /// The file in a backup's folder that records what the backup holds. It is
 /// written last, so a folder with one holds a whole backup.
@@ -155,23 +155,24 @@ impl Manifest {
     pub fn read(folder: &Path) -> Result<Manifest> {
         let path = folder.join(MANIFEST);
         let text = std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-        let manifest: Manifest = toml::from_str(&text).with_context(|| format!("read {}", path.display()))?;
+        Manifest::parse(&text, &path.display().to_string())
+    }
+
+    /// The manifest that reads as `text`, which is in the file `at`.
+    pub fn parse(text: &str, at: &str) -> Result<Manifest> {
+        let manifest: Manifest = toml::from_str(text).with_context(|| format!("read {at}"))?;
         ensure!(
             (FORMAT_WITHOUT_STORAGE..=FORMAT_WITH_WHOLE_DATA).contains(&manifest.format),
-            "{} is in layout {}, which this recovery does not read",
-            path.display(),
+            "{at} is in layout {}, which this recovery does not read",
             manifest.format
         );
         Ok(manifest)
     }
 
-    /// Write it into the backup's `folder`, given what `ownership` says.
-    pub fn write(&self, folder: &Path, ownership: Ownership) -> Result<()> {
-        let path = folder.join(MANIFEST);
+    /// Put it on the shelf the backup's files are on, the last of them.
+    pub fn write(&self, shelf: &mut dyn Shelf) -> Result<()> {
         let text = toml::to_string(self).context("write the manifest")?;
-        let mut file = skyward_files::make_file(&path, ownership)?;
-        file.write_all(text.as_bytes()).with_context(|| format!("write {}", path.display()))?;
-        file.sync_all().with_context(|| format!("write {}", path.display()))
+        shelf.put_text(MANIFEST, &text).with_context(|| format!("write {MANIFEST}"))
     }
 
     /// Call the backup in `folder` `name` and note `note` of it, either
@@ -202,6 +203,8 @@ impl Manifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use skyward_files::Ownership;
+    use store::Folder;
     use store::Stored;
 
     #[test]
@@ -224,7 +227,7 @@ mod tests {
             items: vec![item(Part::Boot, "boot", 201_326_592), item(Part::Data, "data", 9_000_000_000), item(Part::Media, "media", 40_000_000_000)],
         };
         assert_eq!(Manifest::layout(&m.items), FORMAT);
-        m.write(&at, Ownership::Kept).unwrap();
+        m.write(&mut Folder::new(&at, Ownership::Kept)).unwrap();
         assert_eq!(Manifest::read(&at).unwrap(), m);
         assert_eq!(m.parts(), [true, false, true, true, false]);
         assert_eq!(m.size(), 100_663_296 + 4_500_000_000 + 20_000_000_000);
@@ -236,7 +239,7 @@ mod tests {
         m.format = Manifest::layout(&m.items);
         assert_eq!(m.format, FORMAT_WITH_UNREAD);
         std::fs::remove_file(at.join(MANIFEST)).unwrap();
-        m.write(&at, Ownership::Kept).unwrap();
+        m.write(&mut Folder::new(&at, Ownership::Kept)).unwrap();
         assert_eq!(Manifest::read(&at).unwrap(), m);
         // The data partition whole, with /metadata, and the phone it is of.
         m.items = vec![item(Part::Boot, "boot", 67_108_864), item(Part::Data, "userdata", 243_067_236_352), item(Part::Data, "metadata", 33_554_432)];
@@ -245,13 +248,13 @@ mod tests {
         assert_eq!(m.format, FORMAT_WITH_WHOLE_DATA);
         m.whole = Some(Whole { serial: "RX0000000000".into(), bootloader: Some("G780GXXSHEYJ1".into()), keys: vec![("keydata".into(), "cd".repeat(32))] });
         std::fs::remove_file(at.join(MANIFEST)).unwrap();
-        m.write(&at, Ownership::Kept).unwrap();
+        m.write(&mut Folder::new(&at, Ownership::Kept)).unwrap();
         assert_eq!(Manifest::read(&at).unwrap(), m);
         assert_eq!(m.parts(), [true, false, true, false, false]);
         // A layout after it is not read.
         m.format = FORMAT_WITH_WHOLE_DATA + 1;
         std::fs::remove_file(at.join(MANIFEST)).unwrap();
-        m.write(&at, Ownership::Kept).unwrap();
+        m.write(&mut Folder::new(&at, Ownership::Kept)).unwrap();
         assert!(Manifest::read(&at).is_err());
         std::fs::remove_dir_all(&at).unwrap();
     }

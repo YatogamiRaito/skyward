@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -302,14 +302,14 @@ fn run(ctx: &mut Context) -> Outcome {
 /// the screen asked it to: it stops by itself then.
 pub const NETWORK_WAIT: Duration = Duration::from_secs(10 * 60);
 
-/// The keys of the computers the screen let in over the WLAN since the
-/// recovery started: kept only in memory, so that each start asks again.
-static ALLOWED: Mutex<Vec<crate::auth::Key>> = Mutex::new(Vec::new());
-
 /// Serve `adb sideload` to a computer on the WLAN, as [`run`] serves one
 /// on the cable, letting in only a computer whose key the screen allowed.
 fn run_network(ctx: &mut Context, address: std::net::SocketAddr) -> Outcome {
-    let net = match crate::net::Network::listen(address, NETWORK_WAIT, ctx.stop.clone()) {
+    let stopped = |stop: &Arc<AtomicBool>| {
+        let stop = stop.clone();
+        move || stop.load(Ordering::SeqCst)
+    };
+    let net = match crate::net::Network::listen(address, NETWORK_WAIT, stopped(&ctx.stop)) {
         Ok(net) => net,
         Err(e) => return failed(anyhow!(e).context(format!("listen at {address}"))),
     };
@@ -317,12 +317,11 @@ fn run_network(ctx: &mut Context, address: std::net::SocketAddr) -> Outcome {
     let listening = Event::Listening { address: shown.clone(), seconds: NETWORK_WAIT.as_secs() };
     ctx.send(listening);
     let _ = kmsg(&format!("install: listening for adb sideload at {shown}"));
-    let allowed = ALLOWED.lock().map(|keys| keys.clone()).unwrap_or_default();
     let events = ctx.events.clone();
     let answers = ctx.pairs.take().expect("a connection is served once");
-    let stop = ctx.stop.clone();
+    let stop = stopped(&ctx.stop);
     let started = Instant::now();
-    let gate = adb::Gate::new(allowed, move |key| {
+    let gate = adb::Gate::new(crate::net::allowed(), move |key| {
         let _ = kmsg(&format!("install: a computer asks to be let in with key {}", key.fingerprint()));
         events.tell(Event::Pair { fingerprint: key.fingerprint(), name: key.name.clone() });
         let allow = crate::net::answer(&answers, &stop, started + NETWORK_WAIT);
@@ -334,8 +333,8 @@ fn run_network(ctx: &mut Context, address: std::net::SocketAddr) -> Outcome {
     let mut conn = Connection::new(net, banner(adb::SIDELOAD)).guarded(gate);
     conn.try_asking(adb::NETWORK_AHEAD, false);
     let accepted = conn.accept();
-    if let (Some(gate), Ok(mut keys)) = (conn.gate(), ALLOWED.lock()) {
-        *keys = gate.allowed.clone();
+    if let Some(gate) = conn.gate() {
+        crate::net::allow(&gate.allowed);
     }
     let (outcome, conn) = match accepted {
         Ok(_) if ctx.stop.load(Ordering::SeqCst) => {
