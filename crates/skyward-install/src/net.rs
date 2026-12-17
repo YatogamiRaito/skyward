@@ -111,6 +111,12 @@ impl Network {
         self.patient = true;
     }
 
+    /// Let the computer on the connection go: what comes next is a
+    /// connection of its own.
+    pub fn hang_up(&mut self) {
+        let _ = self.gone();
+    }
+
     /// The computer's command is under way: saying nothing for long, the
     /// computer has gone.
     pub fn at_work(&mut self) {

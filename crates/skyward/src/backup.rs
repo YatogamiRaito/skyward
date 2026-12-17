@@ -1,14 +1,18 @@
 //! Backing up and restoring on a thread of its own, telling the screen how
 //! far it has come.
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use skyward_backup::archive::{self, Others, Skipped, Unread};
 use skyward_backup::store::{self, Reader, Shelf, Shelved, Stored, Writer};
 use skyward_backup::{Item, Manifest, Part, Whole, FOLDER, FORMAT, FORMAT_WITHOUT_STORAGE, WHOLE_DATA};
 use skyward_block::{mount, BY_NAME};
 use skyward_crypto::data::SHARED_STORAGE;
 use skyward_files::{Cancelled, Ownership};
-use skyward_install::unfinished;
+use skyward_backup::packed::{self, Packed, Packer};
+use skyward_install::computer::{self, Door};
+use skyward_install::served::Served;
+use skyward_install::{adb, unfinished};
+use skyward_sys::worker::Teller;
 use skyward_vab::{Slot, SnapshotState};
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -18,8 +22,11 @@ use std::ops::Range;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 /// The most often how far the work has come is told.
@@ -209,9 +216,27 @@ pub struct RestoreTask {
     pub detach: skyward_install::Detach,
 }
 
+/// A computer on the WLAN a backup goes to, as one file it takes with
+/// `adb pull`, or comes from, as it serves that file with `adb sideload`.
+pub struct Computer {
+    /// Where the phone listens for it: its WLAN address, and adb's port.
+    at: SocketAddr,
+    /// What the screen answers a computer asking to be let in.
+    answers: Receiver<bool>,
+    /// The parts the screen says to restore of the backup found.
+    chosen: Receiver<[bool; 5]>,
+}
+
 pub enum Task {
     Backup(BackupTask),
     Restore(RestoreTask),
+    /// A backup made as the computer takes it: no folder of the task's is
+    /// made, and nothing of it is kept on the phone.
+    BackupToComputer(BackupTask, Computer),
+    /// A backup restored as the computer serves it: the task's folder and
+    /// parts are not looked at, the parts being chosen once the backup is
+    /// found to hold them.
+    RestoreFromComputer(RestoreTask, Computer),
 }
 
 /// Why backing up or restoring does not start.
@@ -263,6 +288,21 @@ impl std::fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 pub enum Event {
+    /// The phone listens for the computer at `address`, to give it the
+    /// backup as `file`, as `adb pull` names it, or to take the one the
+    /// computer serves where there is none.
+    Listening { address: String, file: Option<String> },
+    /// The computer takes the backup, or serves one.
+    AtWork,
+    /// The computer went away while it served the backup, and is waited
+    /// for, to serve it again.
+    Away,
+    /// The computer serves this backup: the screen says what of it to
+    /// restore with [`Worker::choose`].
+    Found(Box<Manifest>),
+    /// A computer asks to be let in with a key the screen has not allowed:
+    /// what tells the key apart, and who made it, as the computer says.
+    Pair { fingerprint: String, name: String },
     /// The parts the work goes through, each by name with its bytes; told
     /// once they are known, as measuring the data partition's files takes
     /// a while.
@@ -291,12 +331,36 @@ pub enum End {
 
 pub struct Worker {
     cancel: Arc<AtomicBool>,
+    /// Where the screen's answers to a computer asking to be let in go.
+    pairs: Sender<bool>,
+    /// Where the parts the screen says to restore go.
+    chosen: Sender<[bool; 5]>,
     /// The screen lets it go once the work has ended.
     worker: skyward_sys::worker::Worker<Event>,
 }
 
 impl Worker {
     pub fn start(task: Task) -> Result<Worker> {
+        Worker::start_with(|_, _| task)
+    }
+
+    /// Back up to a computer on the WLAN, listening for it at `at`; the
+    /// screen says whether one asking is let in with [`Worker::pair`].
+    pub fn to_computer(t: BackupTask, at: SocketAddr) -> Result<Worker> {
+        Worker::start_with(|answers, chosen| Task::BackupToComputer(t, Computer { at, answers, chosen }))
+    }
+
+    /// Restore the backup a computer on the WLAN serves, as
+    /// [`Worker::to_computer`] makes one, the screen choosing what of it
+    /// with [`Worker::choose`].
+    pub fn from_computer(t: RestoreTask, at: SocketAddr) -> Result<Worker> {
+        Worker::start_with(|answers, chosen| Task::RestoreFromComputer(t, Computer { at, answers, chosen }))
+    }
+
+    fn start_with(task: impl FnOnce(Receiver<bool>, Receiver<[bool; 5]>) -> Task) -> Result<Worker> {
+        let (pairs, answers) = mpsc::channel();
+        let (chosen, choices) = mpsc::channel();
+        let task = task(answers, choices);
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
         let worker = skyward_sys::worker::Worker::start("backup", move |teller| {
@@ -306,6 +370,8 @@ impl Worker {
             let ended = match task {
                 Task::Backup(t) => backup(t, &tell, &stop).map(|(folder, unread)| End::Saved { folder, unread }),
                 Task::Restore(t) => restore(t, &tell, &stop).map(|unmade| End::Restored { unmade }),
+                Task::BackupToComputer(t, c) => backup_to_computer(t, c, &teller, &stop).map(|(folder, unread)| End::Saved { folder, unread }),
+                Task::RestoreFromComputer(t, c) => restore_from_computer(t, c, &teller, &stop).map(|unmade| End::Restored { unmade }),
             };
             let end = match ended {
                 Ok(end) => end,
@@ -329,7 +395,17 @@ impl Worker {
             skyward_sys::kmsg(&said).expect("the kernel log takes a line");
             tell(Event::Ended(end));
         })?;
-        Ok(Worker { cancel, worker })
+        Ok(Worker { cancel, pairs, chosen, worker })
+    }
+
+    /// Whether the computer [`Event::Pair`] asked about is let in.
+    pub fn pair(&self, allow: bool) {
+        let _ = self.pairs.send(allow);
+    }
+
+    /// Restore these parts of the backup [`Event::Found`] told of.
+    pub fn choose(&self, parts: [bool; 5]) {
+        let _ = self.chosen.send(parts);
     }
 
     /// Readable while events wait.
@@ -557,6 +633,133 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<(P
         made?
     };
     Ok((folder, left_out))
+}
+
+/// Make the backup as the computer at `c.at` takes it with `adb pull`, one
+/// file packed as it is made, which holds the folder a USB drive would:
+/// gives the file, by the path the computer asks for, and what of the
+/// phone's files did not read and so is not in it. What waits to be sent
+/// is all that is kept, in memory: nothing is checked against a copy on
+/// the phone, and the backup holds what each part was read as, by its
+/// SHA-256, which a restore checks before it writes anything.
+fn backup_to_computer(t: BackupTask, c: Computer, teller: &Teller<Event>, cancel: &Arc<AtomicBool>) -> Result<(PathBuf, Vec<Unread>)> {
+    let tell = |event: Event| {
+        teller.tell(event);
+    };
+    // Serving ends with the work: stopped, or over before the computer had
+    // all of it.
+    let over = Arc::new(AtomicBool::new(false));
+    let stopped = {
+        let (cancel, over) = (cancel.clone(), over.clone());
+        move || cancel.load(Ordering::Relaxed) || over.load(Ordering::Relaxed)
+    };
+    let mut conn = door(c.answers, teller, stopped.clone()).listen(c.at).with_context(|| format!("listen at {}", c.at))?;
+    let file = format!("{}.{}", t.stamp, packed::EXTENSION);
+    let path = format!("{}/{file}", computer::FOLDER);
+    tell(Event::Listening { address: c.at.to_string(), file: Some(path.clone()) });
+    skyward_sys::kmsg(&format!("backup: listening at {} for adb pull {path}", c.at))?;
+    let (asked, asks) = computer::asking();
+    let made = u32::try_from(t.made).unwrap_or(0);
+    let server = thread::Builder::new()
+        .name("backup-computer".into())
+        .spawn(move || computer::serve_backup(&mut conn, &file, made, asked))
+        .context("start serving the computer")?;
+    let sent = (|| -> Result<Vec<Unread>> {
+        let Some(to) = computer::asked(&asks, &stopped)? else { return Err(Cancelled.into()) };
+        skyward_sys::kmsg("backup: the computer takes the backup")?;
+        tell(Event::AtWork);
+        let planned = plan(&t, cancel)?;
+        let mut packer = Packer::new(to, &t.stamp, t.made);
+        let (items, left_out) = make(&planned, &mut packer, &tell, cancel)?;
+        manifest_of(&t, &planned, items)?.write(&mut packer)?;
+        drop(planned);
+        packer.finish().and_then(|to| to.end()).context("send the end of the backup")?;
+        Ok(left_out)
+    })();
+    if sent.is_err() {
+        over.store(true, Ordering::Relaxed);
+    }
+    let served = server.join().map_err(|_| anyhow!("serving the computer panicked"))?;
+    match (sent, served) {
+        (Ok(left_out), Ok(())) => Ok((PathBuf::from(path), left_out)),
+        (Err(e), _) if e.is::<Cancelled>() || e.is::<Refusal>() => Err(e),
+        // Stopped while it waited for the computer.
+        (Err(e), _) if cancel.load(Ordering::Relaxed) => Err(e.context(Cancelled)),
+        // Where the computer went, what it did says why.
+        (Err(e), Err(why)) => Err(why.context(format!("{e:#}"))),
+        (Err(e), Ok(())) => Err(e),
+        (Ok(_), Err(why)) => Err(why),
+    }
+}
+
+/// Lets in a computer the screen allows, until `stopped`.
+fn door(answers: Receiver<bool>, teller: &Teller<Event>, stopped: impl Fn() -> bool + Send + Sync + 'static) -> Door {
+    let asking = Mutex::new(teller.clone());
+    let asked = move |fingerprint, name| {
+        if let Ok(asking) = asking.lock() {
+            asking.tell(Event::Pair { fingerprint, name });
+        }
+    };
+    Door::new(skyward_install::banner(adb::RECOVERY), stopped, asked, answers)
+}
+
+/// Restore the backup a computer serves with `adb sideload`, read where it
+/// lies there: all of it is checked before anything is written, as any
+/// backup's is, and read again as it is written. A computer that goes away
+/// is waited for; once anything is written, for as long as it takes, the
+/// phone being of no use half written.
+fn restore_from_computer(mut t: RestoreTask, c: Computer, teller: &Teller<Event>, cancel: &Arc<AtomicBool>) -> Result<Vec<PathBuf>> {
+    // Once the phone is being written, nothing stops the work: one asked to
+    // just before finds it under way.
+    let writing = Arc::new(AtomicBool::new(false));
+    let stopped = {
+        let (cancel, writing) = (cancel.clone(), writing.clone());
+        move || cancel.load(Ordering::SeqCst) && !writing.load(Ordering::SeqCst)
+    };
+    let tell = |event: Event| {
+        if matches!(event, Event::At { checking: false, .. }) {
+            writing.store(true, Ordering::SeqCst);
+        }
+        teller.tell(event);
+    };
+    let door = door(c.answers, teller, stopped.clone());
+    let mut conn = door.listen(c.at).with_context(|| format!("listen at {}", c.at))?;
+    tell(Event::Listening { address: c.at.to_string(), file: None });
+    skyward_sys::kmsg(&format!("backup: listening at {} for a backup served with adb sideload", c.at))?;
+    let restored = (|| -> Result<Vec<PathBuf>> {
+        let offer = door.offered(&mut conn).map_err(|e| anyhow!(e).context("wait for adb sideload on the WLAN"))?;
+        tell(Event::AtWork);
+        let again = {
+            let (writing, told) = (writing.clone(), teller.clone());
+            door.again(move || writing.load(Ordering::SeqCst), move |away| {
+                told.tell(if away { Event::Away } else { Event::AtWork });
+            })
+        };
+        let packed = Packed::read(Served::open(conn, offer, Some(again)).context("read what the computer serves")?)?;
+        let manifest = packed.manifest().clone();
+        tell(Event::Found(Box::new(manifest.clone())));
+        t.parts = loop {
+            if stopped() {
+                return Err(Cancelled.into());
+            }
+            match c.chosen.recv_timeout(Duration::from_millis(200)) {
+                Ok(parts) => break parts,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Cancelled.into()),
+            }
+        };
+        let restored = restore_from(t, &packed, &manifest, &tell, cancel);
+        // The command on the computer ends, saying whether it went well.
+        if let Some(mut conn) = packed.into_inner().into_connection() {
+            let _ = conn.finish_with(if restored.is_ok() { adb::DONE } else { adb::FAILED });
+        }
+        restored
+    })();
+    match restored {
+        // Stopped while it waited for the computer.
+        Err(e) if stopped() && !e.is::<Refusal>() => Err(e.context(Cancelled)),
+        other => other,
+    }
 }
 
 /// Find what the backup `t` goes through, and make it ready to be read.

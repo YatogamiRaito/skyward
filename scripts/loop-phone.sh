@@ -11,7 +11,8 @@
 # Builds the tests for x86_64 Android, linked statically, which an x86_64 Linux runs as it is, and
 # runs the ones named on_loop_devices. Needs root for the loop devices (asked for with sudo), Linux
 # with loop and ext4, mkfs.ext4, and the x86_64-linux-android target of Rust. SKYWARD_LOOP_ADB, the
-# path of an adb, has the tests that a computer takes part in use it.
+# path of an adb, has the test a computer takes part in run: that adb is the computer's, with a
+# server of its own (port 5039, no USB), so that no phone plugged in is reached.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -28,7 +29,41 @@ if [ -z "${SKYWARD_LOOP_TESTS:-}" ]; then
 fi
 [ -x "$SKYWARD_LOOP_TESTS" ] || { echo "no tests were built" >&2; exit 1; }
 if [ "$(id -u)" != 0 ]; then
-    exec sudo SKYWARD_LOOP_TESTS="$SKYWARD_LOOP_TESTS" SKYWARD_LOOP_ADB="${SKYWARD_LOOP_ADB:-}" SKYWARD_LOOP_DATA_MB="${SKYWARD_LOOP_DATA_MB:-}" "$0" "$@"
+    exec sudo SKYWARD_LOOP_TESTS="$SKYWARD_LOOP_TESTS" SKYWARD_LOOP_ADB="${SKYWARD_LOOP_ADB:-}" WSLENV="${WSLENV:-}" SKYWARD_LOOP_DATA_MB="${SKYWARD_LOOP_DATA_MB:-}" "$0" "$@"
+fi
+# The computer: runs adb with the arguments of each file the tests leave it, one to a line, in a
+# folder of its own, and says with what it ended. It runs out here, as a Windows adb under WSL does
+# not run in the mount namespace the phone is made in.
+adb() {
+    ANDROID_ADB_SERVER_PORT=5039 ADB_USB=0 ADB_LIBUSB=0 ADB_MDNS=0 ADB_EMU=0 ADB_BURST_MODE=1 \
+        WSLENV="${WSLENV:-}:ANDROID_ADB_SERVER_PORT:ADB_USB:ADB_LIBUSB:ADB_MDNS:ADB_EMU:ADB_BURST_MODE" "$SKYWARD_LOOP_ADB" "$@"
+}
+if [ -z "${SKYWARD_LOOP_INSIDE:-}" ] && [ -n "${SKYWARD_LOOP_ADB:-}" ]; then
+    SKYWARD_LOOP_COMPUTER_AT=$(mktemp -d /var/tmp/skyward-loop-computer.XXXXXX)
+    export SKYWARD_LOOP_COMPUTER_AT
+    # WSL starts no Windows program in a folder under one only its owner opens, as mktemp makes it.
+    chmod 755 "$SKYWARD_LOOP_COMPUTER_AT"
+    # What the computer keeps goes where it can write: a Windows adb cannot into a folder of WSL's.
+    kept="$SKYWARD_LOOP_COMPUTER_AT/kept"
+    case "$SKYWARD_LOOP_ADB" in
+        *.exe) kept=$(mktemp -d "$(wslpath "$(cd /mnt/c && cmd.exe /c 'echo %TEMP%' 2>/dev/null | tr -d '\r' | tail -1)")/skyward-loop-computer.XXXXXX") ;;
+        *) mkdir "$kept" ;;
+    esac
+    (
+        cd "$kept"
+        while sleep 0.05; do
+            for asked in "$SKYWARD_LOOP_COMPUTER_AT"/*.run; do
+                [ -e "$asked" ] || continue
+                mapfile -t args <"$asked"
+                mv "$asked" "${asked%.run}.running"
+                (rc=0; adb "${args[@]}" >"${asked%.run}.said" 2>&1 </dev/null || rc=$?; echo "$rc" >"${asked%.run}.new"; mv "${asked%.run}.new" "${asked%.run}.ended") &
+            done
+        done
+    ) &
+    computer=$!
+    trap 'kill "$computer" 2>/dev/null || true; adb kill-server >/dev/null 2>&1 || true; rm -rf "$SKYWARD_LOOP_COMPUTER_AT" "$kept"' EXIT
+    SKYWARD_LOOP_INSIDE=1 unshare --mount --propagation private "$0" "$@"
+    exit
 fi
 if [ -z "${SKYWARD_LOOP_INSIDE:-}" ]; then
     SKYWARD_LOOP_INSIDE=1 exec unshare --mount --propagation private "$0" "$@"
@@ -55,8 +90,8 @@ if [ -d /sys/class/power_supply ]; then mount -t tmpfs none "$work/root/sys/clas
 mount -t tmpfs none "$work/root/dev/block"
 mkdir "$work/root/dev/block/by-name" "$work/backups"
 mount --bind "$work/backups" "$work/root/backups"
+if [ -n "${SKYWARD_LOOP_COMPUTER_AT:-}" ]; then mkdir "$work/root/computer" && mount --bind "$SKYWARD_LOOP_COMPUTER_AT" "$work/root/computer"; fi
 cp "$SKYWARD_LOOP_TESTS" "$work/root/tests"
-if [ -n "${SKYWARD_LOOP_ADB:-}" ]; then cp "$SKYWARD_LOOP_ADB" "$work/root/adb"; fi
 
 # Its partitions, each a file of its size in KiB. The data partition ends partway through what the
 # recovery looks at at once, as a phone's does.
@@ -82,5 +117,5 @@ mkdir -p "$work/root/vendor/etc"
 printf '%s\n' '/dev/block/by-name/cache /cache ext4 noatime,nosuid,nodev wait' >"$work/root/vendor/etc/fstab.qcom"
 
 cd /
-env -i PATH=/ TMPDIR=/data/local/tmp SKYWARD_LOOP_PHONE=1 ${SKYWARD_LOOP_ADB:+SKYWARD_LOOP_ADB=/adb} HOME=/tmp \
+env -i PATH=/ TMPDIR=/data/local/tmp SKYWARD_LOOP_PHONE=1 ${SKYWARD_LOOP_COMPUTER_AT:+SKYWARD_LOOP_COMPUTER=/computer} HOME=/tmp \
     "$(command -v chroot)" "$work/root" /tests --ignored --test-threads=1 --nocapture "${@:-on_loop_devices}"

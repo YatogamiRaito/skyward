@@ -1003,6 +1003,8 @@ license = "raisensu opunsosu"
 fonts = "fonto shotai toufuku"
 
 [backup]
+computer = "Wi-Fi 上のパソコン"
+computer_note = "バックアップは 1 つのファイルとしてパソコンに送られ、このスマートフォンには何も残りません。完了後の読み直しは行わず、復元時に書き込む前に検証します。"
 contents = "バックアップ内容"
 boot_holds = "boot、init_boot、vendor_boot、dtbo、vbmeta、recovery"
 system_holds = "現在のスロットの super 内パーティション"
@@ -1061,6 +1063,14 @@ delete = "バックアップを削除"
 ask_delete = "このバックアップを削除しますか？元に戻せません。"
 
 [backup.job]
+saved_to_computer = "パソコンに {name} として保存しました"
+pull_note = "コマンドを実行したフォルダにバックアップを保存します。バックアップは送信しながら作成されます。"
+serve_note = "バックアップをこのスマートフォンに提供します。adb pull で保存した .tar ファイルを指定してください。"
+not_whole_on_computer = "パソコンにあるバックアップは不完全です。未完了のファイルが残っている場合は削除してください。"
+backup_keep_wlan = "バックアップが完了するまで、Wi-Fi をオンにしたまま、スマートフォンとパソコンをスリープさせないでください。接続が切れると、最初からやり直しになります。"
+restore_keep_wlan = "復元が完了するまで、Wi-Fi をオンにしたまま、電源を切らないでください。接続が切れた場合は、同じファイルをもう一度提供すると続行します。"
+computer_away = "パソコンとの接続が切れました。同じファイルでコマンドをもう一度実行すると、復元は途中から続きます。"
+wlan_unencrypted = "adb は Wi-Fi で送る内容を暗号化しないため、信頼できるネットワークを使ってください。ここでキーを許可したパソコンだけが接続できます。"
 backing_up = "バックアップ中"
 backing_up_part = "{name} をバックアップ中"
 backing_up_share = "バックアップ中 {p}%"

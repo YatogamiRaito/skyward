@@ -1021,6 +1021,8 @@ license = "licencia licencias codigo abierto"
 fonts = "fuente fuentes tipografia letra"
 
 [backup]
+computer = "Ordenador en la red Wi-Fi"
+computer_note = "La copia de seguridad va al ordenador en un solo archivo y no queda nada en este teléfono. No se vuelve a leer al terminar: al restaurarla, se verifica antes de escribir nada."
 contents = "Contenido"
 boot_holds = "boot, init_boot, vendor_boot, dtbo, vbmeta y recovery"
 system_holds = "Las particiones de super de la ranura actual"
@@ -1083,6 +1085,14 @@ delete = "Eliminar copia"
 ask_delete = "¿Eliminar esta copia de seguridad? No se podrá recuperar."
 
 [backup.job]
+saved_to_computer = "Guardada en el ordenador como {name}"
+pull_note = "Guarda la copia de seguridad en la carpeta donde se ejecuta el comando. Se crea a medida que se envía."
+serve_note = "Ofrece la copia de seguridad a este teléfono. Indica el archivo .tar que guardó adb pull."
+not_whole_on_computer = "El ordenador no tiene la copia de seguridad completa. Si quedó allí un archivo sin terminar, elimínalo."
+backup_keep_wlan = "Mantén el Wi-Fi activado y el teléfono y el ordenador activos hasta que termine la copia de seguridad. Si se corta la conexión, habrá que empezarla de nuevo."
+restore_keep_wlan = "Mantén el Wi-Fi activado y no apagues el teléfono hasta que termine la restauración. Si se corta la conexión, vuelve a ofrecer el mismo archivo y continuará."
+computer_away = "El ordenador se ha desconectado. Ejecuta otra vez los comandos con el mismo archivo y la restauración seguirá donde estaba."
+wlan_unencrypted = "adb no cifra lo que envía por Wi-Fi, así que usa una red de confianza. Solo entra un ordenador cuya clave se haya permitido aquí."
 backing_up = "Creando copia"
 backing_up_part = "Creando copia de {name}"
 backing_up_share = "Creando copia {p}%"

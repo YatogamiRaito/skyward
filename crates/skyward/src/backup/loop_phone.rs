@@ -297,3 +297,158 @@ fn on_loop_devices_a_backup_that_would_not_open_or_is_damaged_writes_nothing() {
     restore(phone.restore("bound"), &unheard, &GO_ON).unwrap();
     mount::mount_ro(&partition("metadata"), Path::new("/metadata")).unwrap();
 }
+
+/// The computer scripts/loop-phone.sh runs adb on: what it is to run is
+/// left in its folder, and what came of it found there.
+struct Adb {
+    at: PathBuf,
+    run: Cell<usize>,
+}
+
+impl Adb {
+    /// Have it run adb with `args`, going on meanwhile.
+    fn runs(&self, args: &[&str]) -> usize {
+        let n = self.run.replace(self.run.get() + 1);
+        fs::write(self.at.join(format!("{n}.new")), args.join("\n") + "\n").unwrap();
+        fs::rename(self.at.join(format!("{n}.new")), self.at.join(format!("{n}.run"))).unwrap();
+        n
+    }
+
+    /// What the `n`th run ended with and said, once it has ended.
+    fn ended(&self, n: usize) -> (i32, String) {
+        let ended = self.at.join(format!("{n}.ended"));
+        let until = Instant::now() + Duration::from_secs(60);
+        while !ended.exists() {
+            if Instant::now() >= until {
+                let asked = fs::read_to_string(self.at.join(format!("{n}.running"))).unwrap_or_default();
+                let said = fs::read_to_string(self.at.join(format!("{n}.said"))).unwrap_or_default();
+                eprintln!("adb {} goes on: {said}", asked.replace('\n', " "));
+                // The work waits for the computer, and would hold the test.
+                std::process::exit(1);
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        (fs::read_to_string(&ended).unwrap().trim().parse().unwrap(), fs::read_to_string(self.at.join(format!("{n}.said"))).unwrap())
+    }
+}
+
+/// What `event` tells, in a few words.
+fn told(event: &Event) -> String {
+    match event {
+        Event::Listening { address, file } => format!("listening at {address} for {file:?}"),
+        Event::Pair { fingerprint, .. } => format!("a computer asks with {fingerprint}"),
+        Event::AtWork => "the computer is at work".into(),
+        Event::Away => "the computer went away".into(),
+        Event::Found(m) => format!("found {} parts", m.items.len()),
+        Event::Plan(plan) => format!("plan of {}", plan.len()),
+        Event::At { item, done, of, checking } => format!("{item} {done}/{of} {checking}"),
+        Event::Ended(_) => "ended".into(),
+    }
+}
+
+/// Have `worker` work to its end, `heard` hearing each event before it.
+fn to_the_end(worker: &Worker, mut heard: impl FnMut(&Event)) -> End {
+    let started = Instant::now();
+    let until = started + Duration::from_secs(300);
+    loop {
+        for event in worker.events() {
+            if !matches!(event, Event::At { .. }) {
+                eprintln!("{:.1} s: {}", started.elapsed().as_secs_f64(), told(&event));
+            }
+            match event {
+                Event::Ended(end) => return end,
+                event => heard(&event),
+            }
+        }
+        if Instant::now() >= until {
+            eprintln!("the work goes on");
+            std::process::exit(1);
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+#[ignore = "runs on the phone scripts/loop-phone.sh makes of files"]
+fn on_loop_devices_a_computer_takes_a_backup_with_adb_and_gives_it_back() {
+    let Some(at) = std::env::var_os("SKYWARD_LOOP_COMPUTER") else {
+        return eprintln!("no computer: SKYWARD_LOOP_ADB names none");
+    };
+    let (phone, adb) = (LoopPhone::open(), Adb { at: at.into(), run: Cell::new(0) });
+    let before = phone.sums();
+    const AT: &str = "127.0.0.1:5599";
+    let address: SocketAddr = AT.parse().unwrap();
+    let file = "2026-12-18_01-00-00.tar";
+
+    // Nothing goes into a folder on the phone.
+    let task = BackupTask { into: "/nowhere".into(), ..phone.backup("2026-12-18_01-00-00") };
+    let worker = Worker::to_computer(task, address).unwrap();
+    let (mut pulls, mut asked) = (None, 0);
+    let end = to_the_end(&worker, |event| match event {
+        Event::Listening { address, file: Some(path) } => {
+            assert_eq!((address.as_str(), path.as_str()), (AT, &*format!("skyward/{file}")));
+            let (rc, said) = adb.ended(adb.runs(&["connect", AT]));
+            assert_eq!(rc, 0, "{said}");
+            pulls = Some(adb.runs(&["-s", AT, "wait-for-recovery", "pull", path]));
+        }
+        Event::Pair { .. } => {
+            asked += 1;
+            worker.pair(true);
+        }
+        _ => {}
+    });
+    let (rc, said) = adb.ended(pulls.unwrap());
+    eprintln!("adb pull: {}", said.trim());
+    match end {
+        End::Saved { folder, unread } => assert_eq!((folder, unread.len()), (PathBuf::from(format!("skyward/{file}")), 0)),
+        End::Failed(why) => panic!("{why}"),
+        _ => panic!("not saved"),
+    }
+    assert_eq!((rc, asked), (0, 1), "{said}");
+    assert!(!Path::new("/nowhere").exists());
+    assert_eq!(phone.sums(), before, "backing it up changes nothing on it");
+    assert!(mount::is_mount_point(Path::new("/metadata")).unwrap(), "/metadata is mounted again");
+    drop(worker);
+
+    phone.changes();
+    // The computer goes away as the data partition is being written, and
+    // comes back with the same file.
+    let worker = Worker::from_computer(phone.restore("not looked at"), address).unwrap();
+    let serves = || {
+        let (rc, said) = adb.ended(adb.runs(&["connect", AT]));
+        assert_eq!(rc, 0, "{said}");
+        adb.runs(&["-s", AT, "wait-for-recovery", "sideload", file])
+    };
+    let (mut served, mut cut, mut away, mut names) = (None, false, 0, Vec::new());
+    let end = to_the_end(&worker, |event| match event {
+        Event::Listening { file: None, .. } => served = Some(serves()),
+        Event::Pair { .. } => panic!("the computer was let in before"),
+        Event::Found(manifest) => {
+            assert_eq!(manifest.name.as_deref(), Some("before the update"));
+            assert_eq!(manifest.items.len(), 10);
+            worker.choose([true, true, true, false, false]);
+        }
+        Event::Plan(plan) => names = plan.iter().map(|(name, _)| name.clone()).collect(),
+        Event::At { item, checking: false, .. } if names[*item] == "userdata" && !cut => {
+            cut = true;
+            worker.stop();
+            adb.ended(adb.runs(&["kill-server"]));
+        }
+        Event::Away => {
+            away += 1;
+            served = Some(serves());
+        }
+        _ => {}
+    });
+    match end {
+        End::Restored { unmade } => assert!(unmade.is_empty()),
+        End::Failed(why) => panic!("{why}"),
+        _ => panic!("not restored, though it was being written"),
+    }
+    let (rc, said) = adb.ended(served.unwrap());
+    eprintln!("adb sideload: {}", said.split(['\r', '\n']).map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default());
+    assert_eq!((rc, away), (0, 1), "{said}");
+    back_as_it_was(&phone, &before);
+    assert_eq!(phone.cut_off(), None);
+    mount::mount_ro(&partition("metadata"), Path::new("/metadata")).unwrap();
+}

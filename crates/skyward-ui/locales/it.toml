@@ -1021,6 +1021,8 @@ license = "licenza licenze codice aperto"
 fonts = "carattere caratteri tipo"
 
 [backup]
+computer = "Computer sulla rete Wi-Fi"
+computer_note = "Il backup va al computer in un unico file e su questo telefono non resta nulla. Al termine non viene riletto: il ripristino lo verifica prima di scrivere qualsiasi cosa."
 contents = "Contenuto"
 boot_holds = "boot, init_boot, vendor_boot, dtbo, vbmeta e recovery"
 system_holds = "Le partizioni in super dello slot attuale"
@@ -1083,6 +1085,14 @@ delete = "Elimina backup"
 ask_delete = "Eliminare questo backup? Non potrà essere recuperato."
 
 [backup.job]
+saved_to_computer = "Salvato sul computer come {name}"
+pull_note = "Salva il backup nella cartella in cui viene eseguito il comando. Viene creato durante l'invio."
+serve_note = "Fornisce il backup a questo telefono. Indica il file .tar salvato da adb pull."
+not_whole_on_computer = "Il computer non ha il backup completo. Se lì è rimasto un file incompleto, eliminalo."
+backup_keep_wlan = "Tieni attivo il Wi-Fi e non far andare in sospensione telefono e computer fino al termine del backup. Se la connessione cade, il backup deve ricominciare da capo."
+restore_keep_wlan = "Tieni attivo il Wi-Fi e non spegnere il telefono fino al termine del ripristino. Se la connessione cade, fornisci di nuovo lo stesso file e il ripristino prosegue."
+computer_away = "Il computer si è disconnesso. Esegui di nuovo i comandi con lo stesso file e il ripristino riprende da dove era arrivato."
+wlan_unencrypted = "adb non cifra ciò che invia tramite Wi-Fi, quindi usa una rete di cui ti fidi. Entra solo un computer la cui chiave è consentita qui."
 backing_up = "Backup in corso"
 backing_up_part = "Backup: {name}"
 backing_up_share = "Backup {p}%"

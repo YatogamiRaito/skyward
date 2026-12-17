@@ -119,6 +119,9 @@ pub struct State {
     pub backup: [bool; 5],
     /// Where a backup goes.
     pub backup_to: Place,
+    /// A backup goes to a computer on the WLAN instead, which takes it with
+    /// `adb pull`; chosen afresh each time, as the WLAN may not be there.
+    pub backup_computer: bool,
     pub compress: bool,
     pub verify: bool,
     /// What the backup made next is called, and what is noted of it; none
@@ -344,6 +347,7 @@ impl Default for State {
             mount_failure: None,
             backup: [true, true, false, false, true],
             backup_to: Place::Storage,
+            backup_computer: false,
             compress: false,
             verify: true,
             backup_name: None,
@@ -532,6 +536,12 @@ impl State {
     /// Whether a network is joined and has given an address.
     pub fn online(&self) -> bool {
         matches!(&self.wlan, Some(Wlan { joined: Some(j), .. }) if matches!(j.stage, Joining::Connected(_)))
+    }
+
+    /// Whether the backup being chosen from is one a computer on the WLAN
+    /// serves, which waits for what of it to restore.
+    pub fn from_computer(&self) -> bool {
+        self.backup_job.as_ref().is_some_and(|job| job.restore && job.computer.is_some() && job.outcome.is_none())
     }
 
     /// The phone's address on the WLAN, once it has one.

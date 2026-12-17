@@ -1012,6 +1012,8 @@ license = "lisans acik kaynak"
 fonts = "yazi tipi arayuz"
 
 [backup]
+computer = "Wi-Fi'deki bilgisayar"
+computer_note = "Yedek bilgisayara tek dosya olarak gider, bu telefonda hiçbir şey saklanmaz. Bitince geri okunmaz; geri yükleme, bir şey yazmadan önce yedeği doğrular."
 contents = "İçerik"
 boot_holds = "boot, init_boot, vendor_boot, dtbo, vbmeta ve recovery"
 system_holds = "Geçerli slotun super içindeki bölümleri"
@@ -1072,6 +1074,14 @@ delete = "Yedeği sil"
 ask_delete = "Bu yedek silinsin mi? Geri getirilemez."
 
 [backup.job]
+saved_to_computer = "Bilgisayara {name} adıyla kaydedildi"
+pull_note = "Yedeği, komutun çalıştığı klasöre kaydeder. Yedek gönderilirken oluşturulur."
+serve_note = "Yedeği bu telefona sunar. adb pull ile kaydedilen .tar dosyasını verin."
+not_whole_on_computer = "Yedeğin tamamı bilgisayarda değil. Orada yarım bir dosya kaldıysa silin."
+backup_keep_wlan = "Yedekleme bitene kadar Wi-Fi'yi açık, telefonu ve bilgisayarı uyanık tutun. Bağlantı koparsa yedeklemeye baştan başlamak gerekir."
+restore_keep_wlan = "Geri yükleme bitene kadar Wi-Fi'yi açık tutun ve telefonu kapatmayın. Bağlantı koparsa aynı dosyayı yeniden sunun; kaldığı yerden sürer."
+computer_away = "Bilgisayarın bağlantısı koptu. Komutları aynı dosyayla yeniden çalıştırın; geri yükleme kaldığı yerden sürer."
+wlan_unencrypted = "adb, Wi-Fi üzerinden gönderdiklerini şifrelemez; güvendiğiniz bir ağ kullanın. Yalnız anahtarına burada izin verilen bilgisayar girebilir."
 backing_up = "Yedekleniyor"
 backing_up_part = "{name} yedekleniyor"
 backing_up_share = "Yedekleniyor %{p}"

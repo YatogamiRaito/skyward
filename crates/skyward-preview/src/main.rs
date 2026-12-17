@@ -599,7 +599,7 @@ fn main() -> Result<()> {
         .to_vec()
     };
     let job = |restore, plan: Vec<(String, u64)>, at, outcome| {
-        Some(BackupJob { restore, place: Place::Storage, checks: true, plan, at, outcome, stopping: false })
+        Some(BackupJob { restore, place: Place::Storage, checks: true, plan, at, outcome, stopping: false, computer: None })
     };
     let reset_asked = || Asked { reason: Some("factroy_reset(1217)".into()), ..Asked::default() };
     let in_download = |app: &mut App, name: &str| {

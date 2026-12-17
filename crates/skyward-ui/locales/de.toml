@@ -1012,6 +1012,8 @@ license = "lizenz lizenzen quelloffen"
 fonts = "schrift schriftart schriftarten"
 
 [backup]
+computer = "Computer im WLAN"
+computer_note = "Die Sicherung geht als eine Datei an den Computer, auf diesem Telefon bleibt nichts. Sie wird danach nicht zurückgelesen: Eine Wiederherstellung prüft sie, bevor sie etwas schreibt."
 contents = "Inhalt"
 boot_holds = "boot, init_boot, vendor_boot, dtbo, vbmeta und recovery"
 system_holds = "Die Partitionen des aktuellen Slots in super"
@@ -1072,6 +1074,14 @@ delete = "Sicherung löschen"
 ask_delete = "Diese Sicherung löschen? Das lässt sich nicht rückgängig machen."
 
 [backup.job]
+saved_to_computer = "Auf dem Computer gespeichert als {name}"
+pull_note = "Speichert die Sicherung in dem Ordner, in dem der Befehl läuft. Sie entsteht beim Senden."
+serve_note = "Stellt diesem Telefon die Sicherung bereit. Gib die .tar-Datei an, die adb pull gespeichert hat."
+not_whole_on_computer = "Der Computer hat nicht die ganze Sicherung. Falls dort eine unvollständige Datei liegt, lösche sie."
+backup_keep_wlan = "Lass das WLAN an und Telefon und Computer wach, bis die Sicherung abgeschlossen ist. Bricht die Verbindung ab, muss die Sicherung von vorn beginnen."
+restore_keep_wlan = "Lass das WLAN an und schalte das Telefon nicht aus, bis die Wiederherstellung abgeschlossen ist. Bricht die Verbindung ab, stelle dieselbe Datei erneut bereit, dann geht es weiter."
+computer_away = "Der Computer ist nicht mehr verbunden. Führe die Befehle mit derselben Datei erneut aus, dann geht die Wiederherstellung dort weiter, wo sie war."
+wlan_unencrypted = "adb verschlüsselt nicht, was es über WLAN sendet. Nutze ein Netzwerk, dem du vertraust. Nur ein Computer, dessen Schlüssel hier zugelassen ist, kommt herein."
 backing_up = "Wird gesichert"
 backing_up_part = "{name} wird gesichert"
 backing_up_share = "Wird gesichert {p} %"

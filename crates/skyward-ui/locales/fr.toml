@@ -1021,6 +1021,8 @@ license = "licence libre"
 fonts = "police polices typographie"
 
 [backup]
+computer = "Ordinateur sur le Wi-Fi"
+computer_note = "La sauvegarde est envoyée à l’ordinateur en un seul fichier et rien n’est conservé sur ce téléphone. Elle n’est pas relue à la fin : une restauration la vérifie avant d’écrire quoi que ce soit."
 contents = "Contenu"
 boot_holds = "boot, init_boot, vendor_boot, dtbo, vbmeta et recovery"
 system_holds = "Partitions de super du slot actuel"
@@ -1083,6 +1085,14 @@ delete = "Supprimer la sauvegarde"
 ask_delete = "Supprimer cette sauvegarde\u00A0? Elle sera irrécupérable."
 
 [backup.job]
+saved_to_computer = "Enregistrée sur l’ordinateur sous le nom {name}"
+pull_note = "Enregistre la sauvegarde dans le dossier où la commande est lancée. Elle est créée au fur et à mesure de l’envoi."
+serve_note = "Fournit la sauvegarde à ce téléphone. Indiquez le fichier .tar enregistré par adb pull."
+not_whole_on_computer = "L’ordinateur n’a pas toute la sauvegarde. S’il y reste un fichier inachevé, supprimez-le."
+backup_keep_wlan = "Laissez le Wi-Fi activé et le téléphone et l’ordinateur en éveil jusqu’à la fin de la sauvegarde. Si la connexion est coupée, il faudra la recommencer."
+restore_keep_wlan = "Laissez le Wi-Fi activé et n’éteignez pas le téléphone avant la fin de la restauration. Si la connexion est coupée, fournissez à nouveau le même fichier et elle reprendra."
+computer_away = "L’ordinateur s’est déconnecté. Relancez les commandes avec le même fichier : la restauration reprendra là où elle en était."
+wlan_unencrypted = "adb ne chiffre pas ce qu’il envoie par Wi-Fi : utilisez un réseau de confiance. Seul un ordinateur dont la clé est autorisée ici peut entrer."
 backing_up = "Sauvegarde en cours"
 backing_up_part = "Sauvegarde de {name}"
 backing_up_share = "Sauvegarde {p}\u00A0%"

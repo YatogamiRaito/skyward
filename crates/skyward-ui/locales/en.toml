@@ -1165,6 +1165,8 @@ fonts = "font misans kirkmono"
 
 # The backup page: what to take, where it goes, and how.
 [backup]
+computer = "Computer over Wi-Fi"
+computer_note = "The backup goes to the computer as one file, and nothing is kept on this phone. It isn't read back when done: a restore verifies it before writing anything."
 contents = "Contents"
 boot_holds = "boot, init_boot, vendor_boot, dtbo, vbmeta and recovery"
 system_holds = "The current slot's partitions in super"
@@ -1232,6 +1234,14 @@ ask_delete = "Delete this backup? It can't be brought back."
 
 # Backing up or restoring under way, and how it ended.
 [backup.job]
+saved_to_computer = "Saved on the computer as {name}"
+pull_note = "Saves the backup in the folder the command runs in. It's made as it's sent."
+serve_note = "Serves the backup to this phone. Give it the .tar file adb pull saved."
+not_whole_on_computer = "The computer doesn't have the whole backup. If an unfinished file was left there, delete it."
+backup_keep_wlan = "Keep Wi-Fi on, and the phone and the computer awake, until the backup is done. If the connection drops, the backup has to start over."
+restore_keep_wlan = "Keep Wi-Fi on and don't power off until the restore is done. If the connection drops, serve the same file again and it goes on."
+computer_away = "The computer went away. Run the commands again with the same file, and the restore goes on from where it was."
+wlan_unencrypted = "adb doesn't encrypt what it sends over Wi-Fi, so use a network you trust. Only a computer whose key is allowed here gets in."
 backing_up = "Backing up"
 backing_up_part = "Backing up {name}"
 backing_up_share = "Backing up {p}%"

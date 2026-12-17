@@ -262,6 +262,12 @@ impl App {
                 self.state.fs_action = FsAction::Repair;
             }
             Screen::RestoreBackup => {
+                // Nothing of the one a computer serves is chosen: it is let
+                // go.
+                if self.state.from_computer() {
+                    self.state.backup_job.as_mut().expect("the computer serves it").stopping = true;
+                    fx.push(Effect::StopBackup);
+                }
                 self.state.restore = None;
                 self.state.asking_delete = false;
             }

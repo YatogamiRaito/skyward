@@ -1510,8 +1510,8 @@ fn clean_up(before: &[(i32, PathBuf)], mapped: &SlotMaps) -> Result<()> {
     remount_metadata()
 }
 
-/// What the phone tells the computer it is.
-fn banner(mode: &str) -> Vec<u8> {
+/// What the phone tells the computer it is, in `mode`.
+pub fn banner(mode: &str) -> Vec<u8> {
     let p = |name| prop(name).unwrap_or_default();
     // A Samsung bootloader names the model it runs on; the recovery's own
     // properties name the one its ramdisk was taken from, the same on every

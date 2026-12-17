@@ -1012,6 +1012,8 @@ license = "giayphep giay phep nguonmo"
 fonts = "phongchu phong chu"
 
 [backup]
+computer = "Máy tính trên Wi-Fi"
+computer_note = "Bản sao lưu được gửi đến máy tính dưới dạng một tệp, và không giữ lại gì trên điện thoại này. Nó không được đọc lại khi xong: việc khôi phục sẽ xác minh nó trước khi ghi bất cứ gì."
 contents = "Nội dung"
 boot_holds = "boot, init_boot, vendor_boot, dtbo, vbmeta và recovery"
 system_holds = "Các phân vùng trong super của khe hiện tại"
@@ -1072,6 +1074,14 @@ delete = "Xóa bản sao lưu"
 ask_delete = "Xóa bản sao lưu này? Không thể lấy lại sau khi xóa."
 
 [backup.job]
+saved_to_computer = "Đã lưu trên máy tính với tên {name}"
+pull_note = "Lưu bản sao lưu vào thư mục chạy lệnh. Bản sao lưu được tạo trong lúc gửi."
+serve_note = "Cung cấp bản sao lưu cho điện thoại này. Hãy chỉ định tệp .tar mà adb pull đã lưu."
+not_whole_on_computer = "Máy tính không có toàn bộ bản sao lưu. Nếu còn tệp chưa xong ở đó, hãy xóa đi."
+backup_keep_wlan = "Giữ Wi-Fi bật và để điện thoại lẫn máy tính không ngủ cho đến khi sao lưu xong. Nếu mất kết nối, phải sao lưu lại từ đầu."
+restore_keep_wlan = "Giữ Wi-Fi bật và đừng tắt nguồn cho đến khi khôi phục xong. Nếu mất kết nối, hãy cung cấp lại đúng tệp đó để tiếp tục."
+computer_away = "Máy tính đã ngắt kết nối. Chạy lại các lệnh với đúng tệp đó, việc khôi phục sẽ tiếp tục từ chỗ dừng."
+wlan_unencrypted = "adb không mã hóa những gì gửi qua Wi-Fi, vì vậy hãy dùng mạng bạn tin cậy. Chỉ máy tính có khóa được cho phép ở đây mới vào được."
 backing_up = "Đang sao lưu"
 backing_up_part = "Đang sao lưu {name}"
 backing_up_share = "Đang sao lưu {p}%"

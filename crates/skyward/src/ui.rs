@@ -2577,6 +2577,11 @@ impl Pages<'_> {
         let mut backed = false;
         for ev in told {
             match ev {
+                backup::Event::Listening { address, file } => self.app.backup_listening(address, file),
+                backup::Event::Pair { fingerprint, name } => self.app.backup_pair(fingerprint, name, now),
+                backup::Event::AtWork => self.app.backup_computer(false, now),
+                backup::Event::Away => self.app.backup_computer(true, now),
+                backup::Event::Found(manifest) => self.app.backup_found(held(&manifest), now),
                 backup::Event::Plan(plan) => self.app.backup_plan(plan),
                 backup::Event::At { item, done, of, checking } => {
                     self.metadata_restored |= self.restores_whole && !checking;
@@ -3108,6 +3113,8 @@ impl Pages<'_> {
             Effect::Pair(allow) => {
                 if let Some(installer) = &self.installer {
                     installer.pair(allow);
+                } else if let Some(backuper) = &self.backuper {
+                    backuper.pair(allow);
                 }
             }
             Effect::InstallFile(place, path) => {
@@ -3182,7 +3189,13 @@ impl Pages<'_> {
             Effect::ReadFilesystems => self.app.set_filesystems(read_filesystems().map_err(|e| format!("{e:#}"))),
             Effect::Filesystem { name, action } => self.filesystem(&name, action, now)?,
             Effect::Backup { parts, place, compress, verify, name, note } => self.back_up(parts, place, compress, verify, (name, note), now)?,
+            Effect::BackupToComputer { parts, address, compress, name, note } => self.back_up_to_computer(parts, address, compress, (name, note), now)?,
             Effect::Restore { place, name, parts } => self.restore(place, &name, parts, now)?,
+            Effect::RestoreFromComputer(address) => self.restore_from_computer(address, now)?,
+            Effect::RestoreChosen(parts) => {
+                self.restores_whole = self.cfg.backup.data_whole && parts[skyward_ui::app::DATA_PART];
+                self.backuper.as_ref().context("no computer serves a backup")?.choose(parts);
+            }
             Effect::FindBackups { storage, usb } => find_backups(&mut self.app, storage, usb, now),
             Effect::DeleteBackup { place, name } => {
                 let deleted = delete_backup(place, &backups_in(place).join(&name)).map_err(|e| format!("{e:#}"));
@@ -3647,18 +3660,41 @@ impl Pages<'_> {
                 return Ok(());
             }
         };
+        let remount = (place == Place::UsbDrive).then(|| PathBuf::from(USB_DRIVE));
+        let task = backup::BackupTask { into, ownership, verify, remount, ..self.backup_task(parts, compress, called)? };
+        self.backuper = Some(backup::Worker::start(backup::Task::Backup(task))?);
+        self.app.backup_started(false, place, verify);
+        Ok(())
+    }
+
+    /// Back the parts chosen up to a computer on the WLAN, which takes them
+    /// as one file from the phone at `address`.
+    fn back_up_to_computer(&mut self, parts: [bool; 5], address: std::net::Ipv4Addr, compress: bool, called: (Option<String>, Option<String>), now: u64) -> Result<()> {
+        ensure!(self.backuper.is_none(), "a backup or restore is under way already");
+        if self.installer.is_some() {
+            self.app.report(self.app.state.lang.pick(INSTALL_UNFINISHED), now);
+            return Ok(());
+        }
+        let task = self.backup_task(parts, compress, called)?;
+        self.backuper = Some(backup::Worker::to_computer(task, (address, skyward_install::net::PORT).into())?);
+        self.app.backup_started_with_computer(false);
+        Ok(())
+    }
+
+    /// A backup of the parts chosen, made now, with no place to go yet.
+    fn backup_task(&self, parts: [bool; 5], compress: bool, called: (Option<String>, Option<String>)) -> Result<backup::BackupTask> {
         let made = unix_now()?;
         let (name, note) = called;
-        let task = backup::BackupTask {
+        Ok(backup::BackupTask {
             parts,
             stamp: skyward_ui::fmt::stamp(made, self.app.state.zone()),
             name,
             note,
-            into,
-            ownership,
+            into: PathBuf::new(),
+            ownership: Ownership::Kept,
             compress,
-            verify,
-            remount: (place == Place::UsbDrive).then(|| PathBuf::from(USB_DRIVE)),
+            verify: false,
+            remount: None,
             made,
             device: self.cfg.device.codename.clone(),
             system: self.info.os_version.clone(),
@@ -3669,10 +3705,7 @@ impl Pages<'_> {
             data_whole: self.cfg.backup.data_whole,
             data_whole_keys: self.cfg.backup.data_whole_keys.clone(),
             phone: backup::Phone::read(),
-        };
-        self.backuper = Some(backup::Worker::start(backup::Task::Backup(task))?);
-        self.app.backup_started(false, place, verify);
-        Ok(())
+        })
     }
 
     /// Restore the parts chosen of the backup `name` in `place`. An install
@@ -3683,8 +3716,31 @@ impl Pages<'_> {
             self.app.report(self.app.state.lang.pick(INSTALL_UNFINISHED), now);
             return Ok(());
         }
-        let task = backup::RestoreTask {
-            folder: backups_in(place).join(name),
+        let task = self.restore_task(backups_in(place).join(name), parts);
+        self.restores_whole = self.cfg.backup.data_whole && parts[skyward_ui::app::DATA_PART];
+        self.backuper = Some(backup::Worker::start(backup::Task::Restore(task))?);
+        self.app.backup_started(true, place, true);
+        Ok(())
+    }
+
+    /// Restore the backup a computer on the WLAN serves the phone at
+    /// `address`, once what of it to restore is chosen.
+    fn restore_from_computer(&mut self, address: std::net::Ipv4Addr, now: u64) -> Result<()> {
+        ensure!(self.backuper.is_none(), "a backup or restore is under way already");
+        if self.installer.is_some() {
+            self.app.report(self.app.state.lang.pick(INSTALL_UNFINISHED), now);
+            return Ok(());
+        }
+        let task = self.restore_task(PathBuf::new(), [false; 5]);
+        self.backuper = Some(backup::Worker::from_computer(task, (address, skyward_install::net::PORT).into())?);
+        self.app.backup_started_with_computer(true);
+        Ok(())
+    }
+
+    /// A restore of these parts of the backup in `folder`.
+    fn restore_task(&self, folder: PathBuf, parts: [bool; 5]) -> backup::RestoreTask {
+        backup::RestoreTask {
+            folder,
             parts,
             device: self.cfg.device.codename.clone(),
             android: self.info.android.clone(),
@@ -3693,11 +3749,7 @@ impl Pages<'_> {
             data_whole: self.cfg.backup.data_whole,
             phone: backup::Phone::read(),
             detach: detach(self.programs.to_vec()),
-        };
-        self.restores_whole = self.cfg.backup.data_whole && parts[skyward_ui::app::DATA_PART];
-        self.backuper = Some(backup::Worker::start(backup::Task::Restore(task))?);
-        self.app.backup_started(true, place, true);
-        Ok(())
+        }
     }
 
     /// Ask the update server for the newest system. What the installed

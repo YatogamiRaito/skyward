@@ -1003,6 +1003,8 @@ license = "lisensi sumber terbuka"
 fonts = "huruf antarmuka tampilan"
 
 [backup]
+computer = "Komputer di Wi-Fi"
+computer_note = "Cadangan dikirim ke komputer sebagai satu file, dan tidak ada yang disimpan di ponsel ini. Cadangan tidak dibaca ulang setelah selesai: pemulihan memverifikasinya sebelum menulis apa pun."
 contents = "Isi"
 boot_holds = "boot, init_boot, vendor_boot, dtbo, vbmeta, dan recovery"
 system_holds = "Partisi di super milik slot saat ini"
@@ -1061,6 +1063,14 @@ delete = "Hapus cadangan"
 ask_delete = "Hapus cadangan ini? Yang dihapus tidak dapat dikembalikan."
 
 [backup.job]
+saved_to_computer = "Disimpan di komputer sebagai {name}"
+pull_note = "Menyimpan cadangan di folder tempat perintah dijalankan. Cadangan dibuat sambil dikirim."
+serve_note = "Menyediakan cadangan untuk ponsel ini. Berikan file .tar yang disimpan adb pull."
+not_whole_on_computer = "Komputer tidak memiliki cadangan yang utuh. Jika ada file yang belum selesai di sana, hapus."
+backup_keep_wlan = "Biarkan Wi-Fi aktif serta ponsel dan komputer tetap menyala sampai pencadangan selesai. Jika koneksi terputus, pencadangan harus diulang dari awal."
+restore_keep_wlan = "Biarkan Wi-Fi aktif dan jangan matikan ponsel sampai pemulihan selesai. Jika koneksi terputus, sediakan lagi file yang sama dan pemulihan akan berlanjut."
+computer_away = "Komputer terputus. Jalankan lagi perintahnya dengan file yang sama, dan pemulihan berlanjut dari posisi terakhir."
+wlan_unencrypted = "adb tidak mengenkripsi yang dikirimnya lewat Wi-Fi, jadi gunakan jaringan yang Anda percayai. Hanya komputer yang kuncinya diizinkan di sini yang dapat masuk."
 backing_up = "Mencadangkan"
 backing_up_part = "Mencadangkan {name}"
 backing_up_share = "Mencadangkan {p}%"

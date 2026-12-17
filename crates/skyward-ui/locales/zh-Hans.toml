@@ -1003,6 +1003,8 @@ license = "kaiyuanxuke kyxk"
 fonts = "jiemianziti jmzt ziti dengkuan"
 
 [backup]
+computer = "Wi-Fi 上的电脑"
+computer_note = "备份以单个文件传到电脑，本机不保留任何内容。完成后不会回读：恢复时会先校验，再写入。"
 contents = "备份内容"
 boot_holds = "boot、init_boot、vendor_boot、dtbo、vbmeta 和 recovery"
 system_holds = "当前槽位在 super 中的分区"
@@ -1061,6 +1063,14 @@ delete = "删除备份"
 ask_delete = "删除该备份？删除后无法恢复。"
 
 [backup.job]
+saved_to_computer = "已在电脑上保存为 {name}"
+pull_note = "将备份保存到运行命令的文件夹。备份边生成边发送。"
+serve_note = "向本机提供备份。请指定 adb pull 保存的 .tar 文件。"
+not_whole_on_computer = "电脑上的备份不完整。如果留有未完成的文件，请将其删除。"
+backup_keep_wlan = "备份完成前，请保持 Wi-Fi 开启，并让手机和电脑保持唤醒。如果连接中断，备份需要重新开始。"
+restore_keep_wlan = "恢复完成前，请保持 Wi-Fi 开启，不要关机。如果连接中断，重新提供同一个文件即可继续。"
+computer_away = "电脑已断开连接。用同一个文件重新运行命令，恢复会从中断处继续。"
+wlan_unencrypted = "adb 通过 Wi-Fi 发送的内容不加密，请使用可信的网络。只有在此处允许了密钥的电脑才能连接。"
 backing_up = "正在备份"
 backing_up_part = "正在备份 {name}"
 backing_up_share = "正在备份 {p}%"

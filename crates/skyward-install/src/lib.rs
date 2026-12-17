@@ -8,6 +8,7 @@ pub mod asked;
 pub mod auth;
 pub mod blockmap;
 pub mod commands;
+pub mod computer;
 pub mod fuse;
 pub mod image;
 pub mod keep;
@@ -35,7 +36,7 @@ mod run;
 
 pub use image::{Candidate, Filesystem, ImageKind, Place, Ramdisk, Target};
 #[cfg(target_os = "android")]
-pub use run::{cache_writable, Detach, Installer, CACHE_POINT};
+pub use run::{banner, cache_writable, Detach, Installer, CACHE_POINT};
 use skyward_info::{Battery, Charge};
 use skyward_vab::{Slot, SnapshotState};
 
