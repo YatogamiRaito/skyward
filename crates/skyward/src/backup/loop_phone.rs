@@ -1,0 +1,299 @@
+//! Backing up and restoring over the phone scripts/loop-phone.sh makes of
+//! files: its partitions are loop devices, which a backup and a restore go
+//! through as they do through a phone's.
+
+use super::*;
+
+/// That phone. Nothing else passes for it: each partition has to be a loop
+/// device, and the script has to say it is there.
+struct LoopPhone;
+
+/// What of it a backup of its data partition whole takes, with EFS.
+const LOOP_WHOLE: [&str; 8] = ["boot", "dtbo", "vbmeta", "super", "prism", "userdata", "metadata", "recovery"];
+const LOOP_KEYS: [&str; 3] = ["keydata", "keyrefuge", "keystore"];
+const LOOP_EFS: [&str; 2] = ["efs", "sec_efs"];
+
+/// Numbers that look drawn at random, the same for the same seed.
+struct Drawn(u64);
+
+impl Read for Drawn {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        for eight in buf.chunks_mut(8) {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            eight.copy_from_slice(&self.0.to_le_bytes()[..eight.len()]);
+        }
+        Ok(buf.len())
+    }
+}
+
+impl LoopPhone {
+    fn open() -> LoopPhone {
+        assert!(std::env::var_os("SKYWARD_LOOP_PHONE").is_some(), "scripts/loop-phone.sh runs this, on the phone it makes");
+        for entry in fs::read_dir(BY_NAME).unwrap() {
+            let device = fs::canonicalize(entry.unwrap().path()).unwrap();
+            assert!(device.starts_with("/dev") && device.file_name().unwrap().to_str().unwrap().starts_with("loop"), "{}", device.display());
+        }
+        let phone = LoopPhone;
+        for (n, name) in LOOP_WHOLE.iter().chain(&LOOP_KEYS).chain(&LOOP_EFS).filter(|n| **n != "metadata").enumerate() {
+            phone.hold(name, n as u64 + 1);
+        }
+        phone
+    }
+
+    /// Have the partition `name` hold other bytes for each `seed`: the
+    /// data partition, as a phone's, mostly nothing, with what it holds
+    /// here and there, in a chunk of its own or in part of one, and at
+    /// its very end.
+    fn hold(&self, name: &str, seed: u64) {
+        let device = partition(name);
+        let size = skyward_block::size_bytes(&device).unwrap();
+        let out = OpenOptions::new().write(true).open(&device).unwrap();
+        let mut drawn = Drawn(0x9e37_79b9_7f4a_7c15 ^ (seed << 32) ^ name.len() as u64);
+        let mut buf = vec![0u8; CHUNK];
+        let mut at = 0u64;
+        while at < size {
+            let n = (size - at).min(CHUNK as u64) as usize;
+            buf[..n].fill(0);
+            let last = at + n as u64 == size;
+            match (name, (at / CHUNK as u64 + seed) % 7) {
+                ("userdata", 1..=4) if !last => {}
+                ("userdata", 5) if !last => drawn.read_exact(&mut buf[4096..CHUNK / 2]).unwrap(),
+                _ => drawn.read_exact(&mut buf[..n]).unwrap(),
+            }
+            out.write_all_at(&buf[..n], at).unwrap();
+            at += n as u64;
+        }
+        out.sync_all().unwrap();
+    }
+
+    fn sum(&self, name: &str) -> String {
+        let device = partition(name);
+        let open = File::open(&device).unwrap();
+        forget(&open).unwrap();
+        store::digest(open, skyward_block::size_bytes(&device).unwrap(), &mut |_| {}).unwrap()
+    }
+
+    fn sums(&self) -> Vec<(String, String)> {
+        LOOP_WHOLE.iter().chain(&LOOP_KEYS).chain(&LOOP_EFS).map(|n| (n.to_string(), self.sum(n))).collect()
+    }
+
+    /// Everything on it but its keys and its identity changes, as it
+    /// does in use, over an update and a factory reset.
+    fn changes(&self) {
+        mount::umount(Path::new("/metadata")).unwrap();
+        for name in LOOP_WHOLE {
+            self.hold(name, 40);
+        }
+    }
+
+    fn is(&self) -> Phone {
+        Phone { serial: Some("R58LOOP0001".into()), bootloader: Some("G780GXXSHEYJ1".into()) }
+    }
+
+    fn backup(&self, stamp: &str) -> BackupTask {
+        let named = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        BackupTask {
+            parts: [false, false, true, false, true],
+            into: "/backups".into(),
+            stamp: stamp.into(),
+            name: Some("before the update".into()),
+            note: None,
+            ownership: Ownership::Kept,
+            compress: false,
+            verify: true,
+            remount: None,
+            made: 1_766_000_000,
+            device: "r8q".into(),
+            system: Some("G780GXXSHEYJ1".into()),
+            android: Some("17".into()),
+            efs: named(&LOOP_EFS),
+            skipped: Vec::new(),
+            system_images: named(&["prism"]),
+            data_whole: true,
+            data_whole_keys: named(&LOOP_KEYS),
+            phone: self.is(),
+        }
+    }
+
+    fn restore(&self, stamp: &str) -> RestoreTask {
+        RestoreTask {
+            folder: Path::new("/backups").join(stamp),
+            parts: [true, true, true, false, false],
+            device: "r8q".into(),
+            android: Some("17".into()),
+            skipped: Vec::new(),
+            system_images: vec!["prism".into()],
+            data_whole: true,
+            phone: self.is(),
+            detach: Box::new(|| Ok(())),
+        }
+    }
+
+    /// What the mark of a restore cut off says, as the recovery reads it
+    /// at its next start.
+    fn cut_off(&self) -> Option<String> {
+        unfinished::found(Path::new(skyward_install::CACHE_POINT), unfinished::RESTORE_MARK)
+    }
+}
+
+fn unheard(_: Event) {}
+
+static GO_ON: AtomicBool = AtomicBool::new(false);
+
+/// The partitions of `sums` that a restore puts back are as they were,
+/// and the recovery that restored them is not.
+fn back_as_it_was(phone: &LoopPhone, sums: &[(String, String)]) {
+    for (name, was) in sums {
+        match name.as_str() {
+            "recovery" => assert_ne!(&phone.sum(name), was, "the recovery restoring stays"),
+            _ => assert_eq!(&phone.sum(name), was, "{name}"),
+        }
+    }
+}
+
+#[test]
+#[ignore = "runs on the phone scripts/loop-phone.sh makes of files"]
+fn on_loop_devices_a_phone_backed_up_whole_comes_back_bit_for_bit() {
+    let phone = LoopPhone::open();
+    let metadata = Path::new("/metadata");
+    let key = fs::read(metadata.join("vold/metadata_encryption/key/encrypted_key")).unwrap();
+    let before = phone.sums();
+    let (folder, unread) = backup(phone.backup("whole"), &unheard, &GO_ON).unwrap();
+    assert_eq!((folder.as_path(), unread.len()), (Path::new("/backups/whole"), 0));
+    assert_eq!(phone.sums(), before, "backing it up changes nothing on it");
+    assert!(mount::is_mount_point(metadata).unwrap(), "/metadata is mounted again");
+    assert!(mount::visible(metadata).unwrap().is_some());
+    let manifest = Manifest::read(&folder).unwrap();
+    assert_eq!(manifest.format, skyward_backup::FORMAT_WITH_WHOLE_DATA);
+    let names: Vec<&str> = manifest.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["boot", "dtbo", "vbmeta", "recovery", "super", "prism", "userdata", "metadata", "efs", "sec_efs"]);
+    let data = &manifest.items[6].stored;
+    assert!(data.compressed && data.stored * 2 < data.size, "what the data partition does not hold takes next to nothing: {} of {}", data.stored, data.size);
+
+    phone.changes();
+    assert!(phone.sums().iter().zip(&before).all(|(now, was)| (now.1 != was.1) == LOOP_WHOLE.contains(&was.0.as_str())));
+    let phases = std::cell::RefCell::new(Vec::new());
+    let tell = |event: Event| {
+        if let Event::At { item, checking, .. } = event
+            && phases.borrow().last() != Some(&(item, checking))
+        {
+            if !checking {
+                assert!(phone.cut_off().is_some(), "marked before anything is written");
+            }
+            phases.borrow_mut().push((item, checking));
+        }
+    };
+    let gone = restore(phone.restore("whole"), &tell, &GO_ON).unwrap();
+    assert!(gone.is_empty());
+    back_as_it_was(&phone, &before);
+    assert_eq!(phone.cut_off(), None, "and the mark is gone");
+    let phases = phases.into_inner();
+    let all: Vec<(usize, bool)> = (0..7).map(|k| (k, true)).chain((0..7).map(|k| (k, false))).collect();
+    assert_eq!(phases, all, "every part is checked before any is written");
+    mount::mount_ro(&partition("metadata"), metadata).unwrap();
+    assert_eq!(fs::read(metadata.join("vold/metadata_encryption/key/encrypted_key")).unwrap(), key, "with the key its data opens with");
+}
+
+#[test]
+#[ignore = "runs on the phone scripts/loop-phone.sh makes of files"]
+fn on_loop_devices_what_a_data_partition_does_not_hold_is_given_back_to_the_storage() {
+    let phone = LoopPhone::open();
+    let device = partition("userdata");
+    let held = fs::read(&device).unwrap();
+    let mut nothing: Vec<Range<u64>> = Vec::new();
+    for (k, chunk) in held.chunks(CHUNK).enumerate().filter(|(_, chunk)| empty(chunk)) {
+        let here = (k * CHUNK) as u64..(k * CHUNK + chunk.len()) as u64;
+        match nothing.last_mut().filter(|last| last.end == here.start) {
+            Some(last) => last.end = here.end,
+            None => nothing.push(here),
+        }
+    }
+    assert!(nothing.len() > 5, "{nothing:?}");
+    phone.hold("userdata", 40);
+    let out = OpenOptions::new().write(true).open(&device).unwrap();
+    let size = held.len() as u64;
+    let emptied = copy_thin(&mut held.as_slice(), &out, size, &mut Telling::new(&unheard, 0, size, false)).unwrap();
+    assert_eq!(emptied, nothing);
+    out.sync_all().unwrap();
+    forget(&out).unwrap();
+    assert!(fs::read(&device).unwrap() == held, "and reads as it was");
+}
+
+#[test]
+#[ignore = "runs on the phone scripts/loop-phone.sh makes of files"]
+fn on_loop_devices_a_restore_cut_off_is_run_again_to_its_end() {
+    let phone = LoopPhone::open();
+    let before = phone.sums();
+    backup(phone.backup("cut"), &unheard, &GO_ON).unwrap();
+    phone.changes();
+    for (cut_in, past) in [("super.img.lz4.000", false), ("userdata.img.lz4.000", true)] {
+        let file = Path::new("/backups/cut").join(cut_in);
+        let (whole, aside) = (fs::metadata(&file).unwrap().len(), file.with_extension("aside"));
+        // The backup is taken away as the part begins to be written, as
+        // a drive pulled out is.
+        let part = if past { "userdata" } else { "super" };
+        let names = std::cell::RefCell::new(Vec::new());
+        let tell = |event: Event| match event {
+            Event::Plan(plan) => *names.borrow_mut() = plan.into_iter().map(|(name, _)| name).collect(),
+            Event::At { item, done: 0, checking: false, .. } if names.borrow()[item] == part => {
+                fs::copy(&file, &aside).unwrap();
+                File::options().write(true).open(&file).unwrap().set_len(whole / 2).unwrap();
+            }
+            _ => {}
+        };
+        let cut = restore(phone.restore("cut"), &tell, &GO_ON);
+        assert!(cut.is_err(), "cut off in {part}");
+        assert_ne!(phone.sum(part), before.iter().find(|(n, _)| n == part).unwrap().1);
+        let mark = phone.cut_off().expect("the recovery finds the mark at its next start");
+        assert!(mark.starts_with("what=restore\n") && mark.contains("past=system") == past, "{mark}");
+        fs::rename(&aside, &file).unwrap();
+    }
+    restore(phone.restore("cut"), &unheard, &GO_ON).unwrap();
+    back_as_it_was(&phone, &before);
+    assert_eq!(phone.cut_off(), None);
+    mount::mount_ro(&partition("metadata"), Path::new("/metadata")).unwrap();
+}
+
+#[test]
+#[ignore = "runs on the phone scripts/loop-phone.sh makes of files"]
+fn on_loop_devices_a_backup_that_would_not_open_or_is_damaged_writes_nothing() {
+    let phone = LoopPhone::open();
+    backup(phone.backup("bound"), &unheard, &GO_ON).unwrap();
+    phone.changes();
+    let now = phone.sums();
+    let refused = |task: RestoreTask| restore(task, &unheard, &GO_ON).unwrap_err();
+    let mut other = phone.restore("bound");
+    other.phone.serial = Some("R58LOOP0002".into());
+    let why = refused(other);
+    assert!(matches!(why.downcast_ref(), Some(Refusal::OtherPhone(of)) if of == "r8q R58LOOP0001"), "{why:#}");
+    assert!(!format!("{why:#}").contains("R58LOOP0001"), "the log does not tell the serial number: {why:#}");
+    let mut flashed = phone.restore("bound");
+    flashed.phone.bootloader = Some("G780GXXSIEZA1".into());
+    assert!(matches!(refused(flashed).downcast_ref(), Some(Refusal::Changed(what)) if what.contains("bootloader")));
+    for alone in [[false, false, true, false, false], [true, false, true, false, false], [false, true, true, false, false]] {
+        let mut task = phone.restore("bound");
+        task.parts = alone;
+        assert!(format!("{:#}", refused(task)).contains("goes back whole only with"), "{alone:?}");
+    }
+    // One bit of one of its last files.
+    let file = Path::new("/backups/bound/metadata.img.lz4.000");
+    let held = fs::read(file).unwrap();
+    let mut damaged = held.clone();
+    let middle = damaged.len() / 2;
+    damaged[middle] ^= 1;
+    fs::write(file, &damaged).unwrap();
+    let why = refused(phone.restore("bound"));
+    assert!(format!("{why:#}").contains("check metadata"), "{why:#}");
+    fs::write(file, &held).unwrap();
+    assert_eq!((phone.sums(), phone.cut_off()), (now.clone(), None), "nothing was written");
+    // A key partition that changed keeps its data from opening.
+    let keys = fs::read(partition("keyrefuge")).unwrap();
+    phone.hold("keyrefuge", 41);
+    assert!(matches!(refused(phone.restore("bound")).downcast_ref(), Some(Refusal::Changed(what)) if what == "keyrefuge"));
+    fs::OpenOptions::new().write(true).open(partition("keyrefuge")).unwrap().write_all(&keys).unwrap();
+    assert_eq!((phone.sums(), phone.cut_off()), (now, None), "and nothing was written then either");
+    restore(phone.restore("bound"), &unheard, &GO_ON).unwrap();
+    mount::mount_ro(&partition("metadata"), Path::new("/metadata")).unwrap();
+}

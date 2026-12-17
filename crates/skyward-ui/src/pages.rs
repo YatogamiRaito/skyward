@@ -275,6 +275,11 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
         );
         opens.push(Some(Action::Open(Screen::Install)));
     }
+    if cx.state.restore_unfinished {
+        let again = l.pick(texts::home::RESTORE_AGAIN);
+        rows.push(Row::new(l.pick(texts::home::RESTORE_UNFINISHED)).icon(RED, Icon::Restore).subtitle(again).trail(Trail::Arrow));
+        opens.push(Some(Action::Open(Screen::Restore)));
+    }
     // A kernel update that can be taken back: the new kernel did not
     // start, or has not been confirmed yet.
     if let Some(way) = &cx.state.kernel_way_back {
@@ -2080,7 +2085,8 @@ pub fn restore_backup(cx: &Ctx) -> Frame {
                 out.extend(list.rows.iter().zip(&kept).map(|(&rect, &k)| Hit { rect, action: Action::RestorePart(k) }));
                 let mut y = widgets::footnote(&mut c, t, f, list.bottom, l.pick(texts::restore::OVERWRITES));
                 if chosen[DATA_PART] {
-                    y = widgets::footnote(&mut c, t, f, y, l.pick(texts::restore::DATA_NOTE));
+                    let note = if s.data_whole { texts::restore::DATA_WHOLE_NOTE } else { texts::restore::DATA_NOTE };
+                    y = widgets::footnote(&mut c, t, f, y, l.pick(note));
                 }
                 if chosen[MEDIA_PART] {
                     y = widgets::footnote(&mut c, t, f, y, l.pick(texts::restore::MEDIA_NOTE));

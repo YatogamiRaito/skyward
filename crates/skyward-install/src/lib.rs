@@ -33,7 +33,7 @@ mod run;
 
 pub use image::{Candidate, Filesystem, ImageKind, Place, Ramdisk, Target};
 #[cfg(target_os = "android")]
-pub use run::{Detach, Installer};
+pub use run::{cache_writable, Detach, Installer, CACHE_POINT};
 use skyward_info::{Battery, Charge};
 use skyward_vab::{Slot, SnapshotState};
 

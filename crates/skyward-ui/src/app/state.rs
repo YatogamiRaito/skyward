@@ -168,6 +168,9 @@ pub struct State {
     /// The last install on a phone without A/B slots was cut off before it
     /// ended: the home page says to install the package again.
     pub install_unfinished: bool,
+    /// The last restore on such a phone was: the home page says to restore
+    /// the backup again.
+    pub restore_unfinished: bool,
     /// Where the data partition stands, and what is typed at the screen
     /// lock its users' own files wait on.
     pub data: Data,
@@ -361,6 +364,7 @@ impl Default for State {
             system_notice: None,
             kernel_way_back: None,
             install_unfinished: false,
+            restore_unfinished: false,
             data: Data::Closed,
             code: String::new(),
             turned_down: None,

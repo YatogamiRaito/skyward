@@ -232,23 +232,25 @@ fn cache_mounted() -> Result<Option<&'static Path>> {
     Ok(Some(cache))
 }
 
-/// Whether the last install on a phone without A/B slots was cut off
-/// before it ended, by the mark it leaves in the cache partition; see
-/// [`skyward_install::unfinished`]. A reason it cannot be told goes to the
-/// kernel log.
-fn install_unfinished() -> bool {
+/// Whether the last install, and the last restore, on a phone without A/B
+/// slots were cut off before they ended, by the marks they leave in the
+/// cache partition; see [`skyward_install::unfinished`]. A reason it cannot
+/// be told goes to the kernel log.
+fn unfinished() -> (bool, bool) {
+    use skyward_install::unfinished::{found, MARK, RESTORE_MARK};
+    let cut_off = |cache: &Path, mark: &str, what: &str| match found(cache, mark) {
+        Some(says) => {
+            let _ = skyward_sys::kmsg(&format!("the last {what} did not finish: {}", says.trim().replace('\n', ", ")));
+            true
+        }
+        None => false,
+    };
     match cache_mounted() {
-        Ok(Some(cache)) => match skyward_install::unfinished::found(cache) {
-            Some(mark) => {
-                let _ = skyward_sys::kmsg(&format!("the last install did not finish: {}", mark.trim().replace('\n', ", ")));
-                true
-            }
-            None => false,
-        },
-        Ok(None) => false,
+        Ok(Some(cache)) => (cut_off(cache, MARK, "install"), cut_off(cache, RESTORE_MARK, "restore")),
+        Ok(None) => (false, false),
         Err(e) => {
-            let _ = skyward_sys::kmsg(&format!("whether the last install finished is not known: {e:#}"));
-            false
+            let _ = skyward_sys::kmsg(&format!("whether the last install and restore finished is not known: {e:#}"));
+            (false, false)
         }
     }
 }
@@ -1504,6 +1506,11 @@ struct Pages<'a> {
     relabeler: Option<filework::Worker>,
     /// Backing up or restoring under way.
     backuper: Option<backup::Worker>,
+    /// What is under way puts a data partition back whole, with /metadata;
+    /// and once it has begun writing, /metadata stays as the backup holds
+    /// it until the phone restarts: no settings go into it.
+    restores_whole: bool,
+    metadata_restored: bool,
     /// An update's merge followed: one the recovery found under way, which
     /// the kernel took up again as the snapshots were mapped, or one started
     /// on the update page.
@@ -1677,7 +1684,7 @@ impl<'a> Pages<'a> {
         // And, on a phone without slots, of a kernel update to take back.
         if !cfg.device.ab {
             app.set_kernel_way_back(kernel_way_back());
-            app.set_install_unfinished(install_unfinished());
+            app.set_unfinished(unfinished());
         }
         app.set_asked(asked(&request));
         let screen = Canvas::new(w, h);
@@ -1796,6 +1803,8 @@ impl<'a> Pages<'a> {
             worker: None,
             relabeler: None,
             backuper: None,
+            restores_whole: false,
+            metadata_restored: false,
             merger: None,
             systems_worker,
             switch_asked: false,
@@ -2326,7 +2335,7 @@ impl Pages<'_> {
             // A kernel put back, or another written, changes what can be taken back.
             if finished && !self.cfg.device.ab {
                 self.app.set_kernel_way_back(kernel_way_back());
-                self.app.set_install_unfinished(install_unfinished());
+                self.app.set_unfinished(unfinished());
             }
             match &ev {
                 // Rescue's own erasing tells rescue how it went once it
@@ -2569,7 +2578,10 @@ impl Pages<'_> {
         for ev in told {
             match ev {
                 backup::Event::Plan(plan) => self.app.backup_plan(plan),
-                backup::Event::At { item, done, of, checking } => self.app.backup_at(BackupAt { item, done, of, checking }),
+                backup::Event::At { item, done, of, checking } => {
+                    self.metadata_restored |= self.restores_whole && !checking;
+                    self.app.backup_at(BackupAt { item, done, of, checking });
+                }
                 backup::Event::Ended(end) => {
                     self.app.backup_ended(backup_end(end), now);
                     backed = true;
@@ -2578,6 +2590,12 @@ impl Pages<'_> {
         }
         if backed {
             self.backuper = None;
+            self.restores_whole = false;
+            // A restore may have written another kernel, or left its mark.
+            if !self.cfg.device.ab && self.app.state.backup_job.as_ref().is_some_and(|job| job.restore) {
+                self.app.set_kernel_way_back(kernel_way_back());
+                self.app.set_unfinished(unfinished());
+            }
         }
     }
 
@@ -2707,6 +2725,7 @@ impl Pages<'_> {
             || self.merger.is_some()
             || self.eraser.is_some()
             || self.backuper.is_some()
+            || self.metadata_restored
             || self.part_worker.is_some()
             || self.systems_worker.as_ref().is_some_and(systems::Worker::busy);
         if metadata_busy {
@@ -3649,6 +3668,7 @@ impl Pages<'_> {
             system_images: self.cfg.backup.system_images.clone(),
             data_whole: self.cfg.backup.data_whole,
             data_whole_keys: self.cfg.backup.data_whole_keys.clone(),
+            phone: backup::Phone::read(),
         };
         self.backuper = Some(backup::Worker::start(backup::Task::Backup(task))?);
         self.app.backup_started(false, place, verify);
@@ -3671,8 +3691,10 @@ impl Pages<'_> {
             skipped: self.cfg.backup.data_skipped.clone(),
             system_images: self.cfg.backup.system_images.clone(),
             data_whole: self.cfg.backup.data_whole,
+            phone: backup::Phone::read(),
             detach: detach(self.programs.to_vec()),
         };
+        self.restores_whole = self.cfg.backup.data_whole && parts[skyward_ui::app::DATA_PART];
         self.backuper = Some(backup::Worker::start(backup::Task::Restore(task))?);
         self.app.backup_started(true, place, true);
         Ok(())

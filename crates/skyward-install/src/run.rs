@@ -1226,7 +1226,7 @@ fn run_script(ctx: &mut Context, size: u64) -> Result<Done> {
             Origin::File => "file",
             Origin::Asked { .. } => "asked by the system",
         };
-        if let Err(e) = crate::unfinished::begin(Path::new(CACHE_POINT), what, size, now) {
+        if let Err(e) = crate::unfinished::begin(Path::new(CACHE_POINT), crate::unfinished::MARK, what, size, now) {
             let _ = kmsg(&format!("install: the mark of an install under way was not made: {e:#}"));
         }
     }
@@ -1259,7 +1259,8 @@ fn run_script(ctx: &mut Context, size: u64) -> Result<Done> {
     // may have written part of what it writes.
     if slot.is_none()
         && matches!(ran, Ok((0, _)))
-        && let Err(e) = crate::unfinished::end(Path::new(CACHE_POINT))
+        && let Err(e) = crate::unfinished::end(Path::new(CACHE_POINT), crate::unfinished::MARK)
+            .and_then(|()| crate::unfinished::system_installed(Path::new(CACHE_POINT)))
     {
         let _ = kmsg(&format!("install: the mark of an install under way was not taken away: {e:#}"));
     }
@@ -1286,10 +1287,10 @@ fn verify_signature(ctx: &Context, size: u64) -> Result<Verdict> {
     Ok(verdict)
 }
 
-/// Have the phone's cache partition mounted writable at /cache, where its
-/// table names one: mounted as the table says, or a read-only mount of it
-/// made writable. A phone with none is left as it is.
-fn cache_writable() -> Result<()> {
+/// Have the phone's cache partition mounted writable at [`CACHE_POINT`],
+/// where its table names one: mounted as the table says, or a read-only
+/// mount of it made writable. A phone with none is left as it is.
+pub fn cache_writable() -> Result<()> {
     use skyward_block::{fstab, mount};
     let Some(entry) = fstab::read(CACHE_POINT)?.into_iter().next() else {
         let _ = kmsg("install: the phone's table names no cache partition");
@@ -1304,12 +1305,12 @@ fn cache_writable() -> Result<()> {
         fs::create_dir_all(at).with_context(|| format!("make {}", at.display()))?;
         mount::mount(&device, at, &entry.filesystem, &entry.options)?;
     }
-    let _ = kmsg(&format!("install: {} mounted writable on {CACHE_POINT} for the script", device.display()));
+    let _ = kmsg(&format!("{} mounted writable on {CACHE_POINT}", device.display()));
     Ok(())
 }
 
 /// Where a phone's cache partition is mounted.
-const CACHE_POINT: &str = "/cache";
+pub const CACHE_POINT: &str = "/cache";
 
 /// Put the zip's install script where it runs from, for anyone to run.
 fn extract_script() -> Result<()> {
