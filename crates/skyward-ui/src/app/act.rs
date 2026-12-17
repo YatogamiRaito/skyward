@@ -363,6 +363,8 @@ impl App {
                 self.state.backup_computer = false;
                 self.refresh();
             }
+            // Only where the device offers it: its rows show nowhere else.
+            Action::BackupToComputer if !self.state.computer_backup => {}
             Action::BackupToComputer => {
                 self.state.backup_computer = true;
                 self.refresh();
@@ -372,6 +374,7 @@ impl App {
                 let entry = self.state.backups[i].clone();
                 self.show_backup(entry);
             }
+            Action::RestoreFromComputer if !self.state.computer_backup => {}
             Action::RestoreFromComputer => match self.state.wlan_address() {
                 Some(address) => return vec![Effect::RestoreFromComputer(address)],
                 None => self.say(l.pick(texts::update::WLAN_FIRST), now),

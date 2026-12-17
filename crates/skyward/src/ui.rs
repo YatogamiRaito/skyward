@@ -1725,6 +1725,7 @@ impl<'a> Pages<'a> {
         };
         app.state.phone_logs = cfg.wipe.logs.len();
         app.state.data_whole = cfg.backup.data_whole;
+        app.state.computer_backup = cfg.backup.computer;
         // Skyward lives in a recovery partition of each slot where the phone
         // has them, and the install page then offers to keep it there. Such a
         // phone holds a second system where it also has boot and init_boot
@@ -2693,6 +2694,9 @@ impl Pages<'_> {
             // joined.
             if let Some(w) = said.wlan {
                 let effects = self.app.set_wlan(w, now);
+                if let Some(backuper) = &self.backuper {
+                    backuper.moved(self.app.state.wlan_address());
+                }
                 self.carry_out(effects, now)?;
             }
             if let Some(t) = said.traffic {

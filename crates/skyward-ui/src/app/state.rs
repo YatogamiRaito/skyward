@@ -86,6 +86,9 @@ pub struct State {
     /// and the boot and system partitions with it; internal storage is in
     /// it, and it is not opened to be backed up or restored.
     pub data_whole: bool,
+    /// The device lets a computer on the WLAN take a backup and serve one
+    /// back.
+    pub computer_backup: bool,
     /// How many folders of its own the phone keeps logs in on the data
     /// partition, which erasing the logs takes in.
     pub phone_logs: usize,
@@ -332,6 +335,7 @@ impl Default for State {
             missing: Vec::new(),
             cache_partition: false,
             data_whole: false,
+            computer_backup: false,
             phone_logs: 0,
             pattern: Vec::new(),
             confirm: 0.0,

@@ -128,6 +128,9 @@ system_images = ["prism"]
 # does not delete the keys either. A restore that finds those three partitions changed writes nothing.
 data_whole = true
 data_whole_keys = ["keydata", "keyrefuge", "keystore"]
+# The data partition whole is about 50 GB compressed, more than most USB drives or cards hold, so a computer on the
+# WLAN may take the backup with adb pull and serve it back with adb sideload, as the ROM is installed over the WLAN.
+computer = true
 
 # measured (2026-12-10, first boot of the A1 image): Samsung's stock recovery loads /sepolicy with no
 # permissive domain, and the recovery domain may not make a file in the ramdisk. Skyward stopped at its

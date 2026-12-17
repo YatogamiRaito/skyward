@@ -1966,7 +1966,7 @@ pub fn backup(cx: &Ctx) -> Frame {
         Row::new(place_name(l, Place::UsbDrive)).subtitle(usb).trail(Trail::Check(on(Place::UsbDrive))),
     ];
     // Only a phone whose WLAN the recovery brings up reaches a computer.
-    if s.wlan.is_some() {
+    if s.computer_backup && s.wlan.is_some() {
         rows.push(Row::new(l.pick(texts::backup::COMPUTER)).subtitle(wlan_standing(s)).trail(Trail::Check(s.backup_computer)));
     }
     let places = widgets::list(&mut c, t, f, y, &rows);
@@ -2054,7 +2054,7 @@ pub fn restore(cx: &Ctx) -> Frame {
         list.bottom
     };
     let mut bottom = widgets::footnote(&mut c, t, f, bottom, l.pick(texts::restore::NOTE));
-    if s.wlan.is_some() {
+    if s.computer_backup && s.wlan.is_some() {
         let computer = widgets::list(&mut c, t, f, bottom + t.m.card_gap, &[Row::new(l.pick(texts::backup::COMPUTER)).subtitle(wlan_standing(s))]);
         out.extend(hits(&computer.rows, &[Action::RestoreFromComputer]));
         bottom = computer.bottom;

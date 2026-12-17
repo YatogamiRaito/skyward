@@ -291,6 +291,12 @@ pub struct Backup {
     /// otherwise writes nothing.
     #[serde(default)]
     pub data_whole_keys: Vec<String>,
+    /// Whether a computer on the WLAN may take a backup with `adb pull`, and
+    /// serve one back with `adb sideload`, where the recovery brings the
+    /// WLAN up. Off, the backup and restore pages offer the phone's own
+    /// storage and USB drives alone, as before.
+    #[serde(default)]
+    pub computer: bool,
 }
 
 /// What erasing on the wipe page takes in beyond the places every Android
@@ -1223,11 +1229,14 @@ mod tests {
         assert!(["omr", "optics"].iter().all(|p| cfg.backup.efs.iter().any(|e| e == p)), "held, so backed up only, as EFS is");
         assert!(cfg.backup.data_whole);
         assert_eq!(cfg.backup.data_whole_keys, ["keydata", "keyrefuge", "keystore"]);
+        assert!(cfg.backup.computer);
         let plain = DeviceConfig::parse("[device]\ncodename = \"x\"\n").unwrap();
         assert!(plain.backup.system_images.is_empty() && !plain.backup.data_whole && plain.backup.data_whole_keys.is_empty());
+        assert!(!plain.backup.computer, "no computer on the WLAN where the device does not ask for one");
         for xiaomi in [include_str!("../../../devices/houji.toml"), include_str!("../../../devices/shennong.toml")] {
             let cfg = DeviceConfig::parse(xiaomi).unwrap();
             assert!(cfg.backup.system_images.is_empty() && !cfg.backup.data_whole, "file by file, as before");
+            assert!(!cfg.backup.computer, "the storage and USB drives, as before");
         }
         assert!(DeviceConfig::parse("[device]\ncodename = \"x\"\n[backup]\ndata_whole_keys = [\"k\"]\n").is_err(), "keys only with the data partition whole");
         assert!(DeviceConfig::parse("[device]\ncodename = \"x\"\n[backup]\nsystem_images = [\"a/b\"]\n").is_err());

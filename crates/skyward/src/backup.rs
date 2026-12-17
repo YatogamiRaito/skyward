@@ -22,8 +22,8 @@ use std::ops::Range;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -225,6 +225,9 @@ pub struct Computer {
     answers: Receiver<bool>,
     /// The parts the screen says to restore of the backup found.
     chosen: Receiver<[bool; 5]>,
+    /// The phone's address on the WLAN now, as [`Worker::moved`] says; 0
+    /// with none.
+    wlan: Arc<AtomicU32>,
 }
 
 pub enum Task {
@@ -335,32 +338,41 @@ pub struct Worker {
     pairs: Sender<bool>,
     /// Where the parts the screen says to restore go.
     chosen: Sender<[bool; 5]>,
+    /// The phone's address on the WLAN, for a computer's to be listened for
+    /// where it is.
+    wlan: Arc<AtomicU32>,
     /// The screen lets it go once the work has ended.
     worker: skyward_sys::worker::Worker<Event>,
 }
 
 impl Worker {
     pub fn start(task: Task) -> Result<Worker> {
-        Worker::start_with(|_, _| task)
+        Worker::start_with(|_, _, _| task)
     }
 
     /// Back up to a computer on the WLAN, listening for it at `at`; the
     /// screen says whether one asking is let in with [`Worker::pair`].
     pub fn to_computer(t: BackupTask, at: SocketAddr) -> Result<Worker> {
-        Worker::start_with(|answers, chosen| Task::BackupToComputer(t, Computer { at, answers, chosen }))
+        Worker::start_with(|answers, chosen, wlan| Task::BackupToComputer(t, Computer { at, answers, chosen, wlan }))
     }
 
     /// Restore the backup a computer on the WLAN serves, as
     /// [`Worker::to_computer`] makes one, the screen choosing what of it
     /// with [`Worker::choose`].
     pub fn from_computer(t: RestoreTask, at: SocketAddr) -> Result<Worker> {
-        Worker::start_with(|answers, chosen| Task::RestoreFromComputer(t, Computer { at, answers, chosen }))
+        Worker::start_with(|answers, chosen, wlan| Task::RestoreFromComputer(t, Computer { at, answers, chosen, wlan }))
     }
 
-    fn start_with(task: impl FnOnce(Receiver<bool>, Receiver<[bool; 5]>) -> Task) -> Result<Worker> {
+    fn start_with(task: impl FnOnce(Receiver<bool>, Receiver<[bool; 5]>, Arc<AtomicU32>) -> Task) -> Result<Worker> {
         let (pairs, answers) = mpsc::channel();
         let (chosen, choices) = mpsc::channel();
-        let task = task(answers, choices);
+        let wlan = Arc::new(AtomicU32::new(0));
+        let task = task(answers, choices, wlan.clone());
+        if let Task::BackupToComputer(_, c) | Task::RestoreFromComputer(_, c) = &task
+            && let SocketAddr::V4(at) = c.at
+        {
+            wlan.store(u32::from(*at.ip()), Ordering::SeqCst);
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
         let worker = skyward_sys::worker::Worker::start("backup", move |teller| {
@@ -395,7 +407,7 @@ impl Worker {
             skyward_sys::kmsg(&said).expect("the kernel log takes a line");
             tell(Event::Ended(end));
         })?;
-        Ok(Worker { cancel, pairs, chosen, worker })
+        Ok(Worker { cancel, pairs, chosen, wlan, worker })
     }
 
     /// Whether the computer [`Event::Pair`] asked about is let in.
@@ -406,6 +418,12 @@ impl Worker {
     /// Restore these parts of the backup [`Event::Found`] told of.
     pub fn choose(&self, parts: [bool; 5]) {
         let _ = self.chosen.send(parts);
+    }
+
+    /// The phone's address on the WLAN is now `address`, or it has none: a
+    /// computer is listened for there, the screen told where.
+    pub fn moved(&self, address: Option<Ipv4Addr>) {
+        self.wlan.store(address.map_or(0, u32::from), Ordering::SeqCst);
     }
 
     /// Readable while events wait.
@@ -653,9 +671,10 @@ fn backup_to_computer(t: BackupTask, c: Computer, teller: &Teller<Event>, cancel
         let (cancel, over) = (cancel.clone(), over.clone());
         move || cancel.load(Ordering::Relaxed) || over.load(Ordering::Relaxed)
     };
-    let mut conn = door(c.answers, teller, stopped.clone()).listen(c.at).with_context(|| format!("listen at {}", c.at))?;
     let file = format!("{}.{}", t.stamp, packed::EXTENSION);
     let path = format!("{}/{file}", computer::FOLDER);
+    let door = door(c.answers, teller, stopped.clone()).following(following(c.wlan, teller, Some(path.clone())));
+    let mut conn = door.listen(c.at).with_context(|| format!("listen at {}", c.at))?;
     tell(Event::Listening { address: c.at.to_string(), file: Some(path.clone()) });
     skyward_sys::kmsg(&format!("backup: listening at {} for adb pull {path}", c.at))?;
     let (asked, asks) = computer::asking();
@@ -703,6 +722,28 @@ fn door(answers: Receiver<bool>, teller: &Teller<Event>, stopped: impl Fn() -> b
     Door::new(skyward_install::banner(adb::RECOVERY), stopped, asked, answers)
 }
 
+/// Where the phone's address on the WLAN went, from `at`, where it
+/// listens: the screen is told once, with the `file` to ask for there. With
+/// no address, as while the WLAN is joined again, it listens where it was.
+fn following(wlan: Arc<AtomicU32>, teller: &Teller<Event>, file: Option<String>) -> impl Fn(SocketAddr) -> Option<SocketAddr> + Send + Sync + 'static {
+    let telling = Mutex::new((teller.clone(), None::<SocketAddr>));
+    move |at| {
+        let to = match wlan.load(Ordering::SeqCst) {
+            0 => return None,
+            address => SocketAddr::from((Ipv4Addr::from(address), at.port())),
+        };
+        if to != at
+            && let Ok(mut telling) = telling.lock()
+            && telling.1 != Some(to)
+        {
+            telling.1 = Some(to);
+            let _ = skyward_sys::kmsg(&format!("backup: the phone's address moved from {at} to {to}: listening there"));
+            telling.0.tell(Event::Listening { address: to.to_string(), file: file.clone() });
+        }
+        Some(to)
+    }
+}
+
 /// Restore the backup a computer serves with `adb sideload`, read where it
 /// lies there: all of it is checked before anything is written, as any
 /// backup's is, and read again as it is written. A computer that goes away
@@ -722,7 +763,7 @@ fn restore_from_computer(mut t: RestoreTask, c: Computer, teller: &Teller<Event>
         }
         teller.tell(event);
     };
-    let door = door(c.answers, teller, stopped.clone());
+    let door = door(c.answers, teller, stopped.clone()).following(following(c.wlan, teller, None));
     let mut conn = door.listen(c.at).with_context(|| format!("listen at {}", c.at))?;
     tell(Event::Listening { address: c.at.to_string(), file: None });
     skyward_sys::kmsg(&format!("backup: listening at {} for a backup served with adb sideload", c.at))?;

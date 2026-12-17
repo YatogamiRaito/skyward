@@ -824,9 +824,27 @@ mod tests {
     }
 
     #[test]
+    fn a_device_that_does_not_offer_a_computer_shows_none_even_on_the_wlan() {
+        let (f, i) = (fonts(), info());
+        for screen in [Screen::Backup, Screen::Restore] {
+            let mut app = App::new(screen, W, H, PPD);
+            app.state.wlan = Some(connected("Ev"));
+            app.refresh();
+            let hits = app.frame(&f, &i).hits.clone();
+            assert!(!hits.iter().any(|h| matches!(h.action, Action::BackupToComputer | Action::RestoreFromComputer)), "{screen:?}");
+            let computer = app.state.lang.pick(texts::backup::COMPUTER);
+            assert!(!holds(&drawn(&mut app, &f, &i), computer), "{screen:?}");
+            assert!(app.act(Action::RestoreFromComputer, 0).is_empty());
+            app.act(Action::BackupToComputer, 0);
+            assert!(!app.state.backup_computer);
+        }
+    }
+
+    #[test]
     fn a_computer_on_the_wlan_takes_a_backup_with_adb_pull_once_the_screen_lets_it_in() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Backup, W, H, PPD);
+        app.state.computer_backup = true;
         assert!(!app.frame(&f, &i).hits.iter().any(|h| h.action == Action::BackupToComputer), "no computer for a phone without a WLAN");
         app.state.wlan = Some(joined("Ev", Joining::Joining));
         app.refresh();
@@ -867,6 +885,7 @@ mod tests {
     fn a_backup_a_computer_serves_is_chosen_from_as_one_found_and_going_back_lets_it_go() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Restore, W, H, PPD);
+        app.state.computer_backup = true;
         app.state.wlan = Some(connected("Ev"));
         app.refresh();
         assert_eq!(tap(&mut app, &f, &i, Action::RestoreFromComputer), vec![Effect::RestoreFromComputer(std::net::Ipv4Addr::new(192, 168, 1, 23))]);

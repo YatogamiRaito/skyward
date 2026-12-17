@@ -47,6 +47,9 @@ pub struct Door {
     /// fingerprint and name; `answers` is what the screen says.
     asked: Arc<dyn Fn(String, String) + Send + Sync>,
     answers: Arc<Mutex<Receiver<bool>>>,
+    /// Where the phone's address went, from where it listens, if the
+    /// network gave it another ([`Network::following`]).
+    moves: Option<Arc<dyn Fn(SocketAddr) -> Option<SocketAddr> + Send + Sync>>,
 }
 
 impl Door {
@@ -56,13 +59,24 @@ impl Door {
         asked: impl Fn(String, String) + Send + Sync + 'static,
         answers: Receiver<bool>,
     ) -> Door {
-        Door { banner, stopped: Arc::new(stopped), asked: Arc::new(asked), answers: Arc::new(Mutex::new(answers)) }
+        Door { banner, stopped: Arc::new(stopped), asked: Arc::new(asked), answers: Arc::new(Mutex::new(answers)), moves: None }
+    }
+
+    /// Listen where `moves` says the phone's address went: the WLAN joined
+    /// again, as after it dropped while a computer was waited for, may give
+    /// the phone another.
+    pub fn following(mut self, moves: impl Fn(SocketAddr) -> Option<SocketAddr> + Send + Sync + 'static) -> Door {
+        self.moves = Some(Arc::new(moves));
+        self
     }
 
     /// Listen at `at` for a computer, and for a command to be run on it.
     pub fn listen(&self, at: SocketAddr) -> io::Result<Connection<Network>> {
         let stopped = self.stopped.clone();
         let mut net = Network::listen(at, WAIT, move || stopped())?;
+        if let Some(moves) = self.moves.clone() {
+            net = net.following(Box::new(move |at| moves(at)));
+        }
         net.wait_for_command(WAIT);
         Ok(self.guard(net))
     }
