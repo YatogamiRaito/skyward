@@ -52,6 +52,27 @@ pub fn discard(device: &Path) -> Result<()> {
     bail!("this host has no block device {} to discard", device.display())
 }
 
+/// Give `len` bytes from `at` on of the block device `open`, which is open
+/// for writing, back to the storage, as a filesystem gives back what it no
+/// longer holds. Most storage reads as zeros there after; none has to, and
+/// what does not lie on its own units may stay as it was, so whoever needs
+/// zeros there reads it back.
+#[cfg(target_os = "android")]
+pub fn discard_range(open: &std::fs::File, at: u64, len: u64) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    const BLKDISCARD: libc::c_int = 0x1277;
+    let range = [at, len];
+    if unsafe { libc::ioctl(open.as_raw_fd(), BLKDISCARD, range.as_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn discard_range(_open: &std::fs::File, _at: u64, _len: u64) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 /// The size of ext4's blocks and of f2fs's where make_f2fs is told no
 /// other, and the unit both programs count a length in.
 const BLOCK: u64 = 4096;

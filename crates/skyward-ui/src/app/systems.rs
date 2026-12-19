@@ -43,9 +43,11 @@ impl App {
         self.refresh();
     }
 
-    /// Whether the last install was cut off before it ended.
-    pub fn set_install_unfinished(&mut self, unfinished: bool) {
-        self.state.install_unfinished = unfinished;
+    /// Whether the last install, and the last restore, were cut off before
+    /// they ended.
+    pub fn set_unfinished(&mut self, (install, restore): (bool, bool)) {
+        self.state.install_unfinished = install;
+        self.state.restore_unfinished = restore;
         self.refresh();
     }
 
@@ -115,6 +117,20 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::testing::*;
+
+    #[test]
+    fn a_restore_cut_off_is_told_on_the_home_page_which_leads_to_restoring_again() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        let to_restore = |app: &mut App| app.frame(&f, &i).hits.iter().filter(|h| h.action == Action::Open(Screen::Restore)).count();
+        let without = to_restore(&mut app);
+        app.set_unfinished((false, true));
+        assert_eq!(to_restore(&mut app), without + 1, "a row of its own under the phone's name");
+        app.set_unfinished((true, false));
+        assert_eq!(to_restore(&mut app), without, "an install cut off leads to the install page");
+        app.set_unfinished((false, false));
+        assert_eq!(to_restore(&mut app), without);
+    }
 
     #[test]
     fn an_update_waiting_in_the_slot_merges_with_a_swipe_and_shows_how_far_it_has_come() {

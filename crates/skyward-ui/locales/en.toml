@@ -184,6 +184,7 @@ other_phone = "This backup is from another device ({device}) and can't be restor
 resized = "{name} isn't the size it was at the backup, so the system may have been updated. The backup's system partitions can't be restored to the current system."
 held = "{name} holds the phone's identity and network settings, and this recovery never writes it. Leave it out of the restore."
 older_android = "This backup's data partition is from Android {was}, and this phone runs Android {now}. An older Android can't read it, so it can't be restored."
+changed = "This backup's data partition opens only on this phone as it was then, and {what} has changed since. Nothing was written."
 
 # What the update page says of where an update stands, and the line under
 # it on what comes next.
@@ -715,6 +716,8 @@ kernel_unconfirmed = "Kernel update not confirmed yet"
 kernel_restore = "Tap to put back the kernel from before it"
 install_unfinished = "The last install didn't finish"
 install_again = "Install the same package again before starting the system"
+restore_unfinished = "The last restore didn't finish"
+restore_again = "Restore the same backup again before starting the system"
 
 # What Skyward started without, as it could not be opened or read, and
 # under each, where the reason is.
@@ -1162,6 +1165,8 @@ fonts = "font misans kirkmono"
 
 # The backup page: what to take, where it goes, and how.
 [backup]
+computer = "Computer over Wi-Fi"
+computer_note = "The backup goes to the computer as one file, and nothing is kept on this phone. It isn't read back when done: a restore verifies it before writing anything."
 contents = "Contents"
 boot_holds = "boot, init_boot, vendor_boot, dtbo, vbmeta and recovery"
 system_holds = "The current slot's partitions in super"
@@ -1169,7 +1174,9 @@ data_holds = "Apps and their data, accounts and settings, with internal storage'
 data_holds_locked = "Apps and their data, accounts and settings, with internal storage's Android folder, without the screen lock or fingerprints. Decrypt first"
 media_holds = "Photos, videos, downloads and your other files, without the Android and Skyward/backups folders"
 media_holds_locked = "Photos, videos, downloads and your other files, without the Android and Skyward/backups folders. Decrypt first"
+data_holds_whole = "The whole data partition as the phone stores it, encrypted, with its key: apps, files, accounts, the screen lock and fingerprints. It goes back only to this phone, as it was, with the boot and system partitions"
 modem_holds = "IMEI, modem settings and sensor calibration"
+modem_unencrypted = "IMEI and modem settings: these go over Wi-Fi unencrypted"
 save_to = "Save to"
 free = "{free} free"
 free_unknown = "Free space unknown"
@@ -1219,6 +1226,7 @@ system_version = "System version"
 contents = "Contents"
 overwrites = "Restoring writes the backup over what the parts chosen hold now."
 data_note = "The data partition gets its apps and their data, accounts and settings back, with internal storage's Android folder; your own files in internal storage, the screen lock and fingerprints stay as they are. If the data partition was made anew after the backup, as a factory reset does, some apps need signing in to again."
+data_whole_note = "The whole data partition goes back as it was when it was backed up: apps, files, accounts, the screen lock and fingerprints. Everything made on this phone since then is gone."
 media_note = "Internal storage gets the backup's files back: a file of the same name is replaced, and the others stay as they are."
 other_version = "This backup is from {was}, and this phone runs {now}. Restoring only one of the boot and system partitions may keep the phone from starting."
 other_slot = "This backup was made from slot {was}. Its boot and system partitions are written to slot {now}, the one this phone runs from now."
@@ -1227,6 +1235,14 @@ ask_delete = "Delete this backup? It can't be brought back."
 
 # Backing up or restoring under way, and how it ended.
 [backup.job]
+saved_to_computer = "Saved on the computer as {name}"
+pull_note = "Saves the backup in the folder the command runs in. It's made as it's sent."
+serve_note = "Serves the backup to this phone. Give it the .tar file adb pull saved."
+not_whole_on_computer = "The computer doesn't have the whole backup. If an unfinished file was left there, delete it."
+backup_keep_wlan = "Keep Wi-Fi on, and the phone and the computer awake, until the backup is done. If the connection drops, the backup has to start over."
+restore_keep_wlan = "Keep Wi-Fi on and don't power off until the restore is done. If the connection drops, serve the same file again and it goes on."
+computer_away = "The computer went away. Run the commands again with the same file, and the restore goes on from where it was."
+wlan_unencrypted = "adb doesn't encrypt what it sends over Wi-Fi, so use a network you trust. Only a computer whose key is allowed here gets in."
 backing_up = "Backing up"
 backing_up_part = "Backing up {name}"
 backing_up_share = "Backing up {p}%"

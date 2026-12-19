@@ -282,6 +282,15 @@ runs it there, one test at a time:
 cargo ndk -t arm64-v8a --platform 30 test -p skyward -p skyward-block -p skyward-files -p skyward-install -p skyward-mtp -p skyward-vab on_the_phone -- --test-threads=1
 ```
 
+The tests whose names start with `on_loop_devices` back a phone's partitions up whole
+and restore them, which no test does on a phone: `scripts/loop-phone.sh` makes a phone
+of files, its partitions loop devices of a Linux computer, and runs them there. It
+needs root and Rust's `x86_64-linux-android` target:
+
+```sh
+scripts/loop-phone.sh
+```
+
 `skyward-preview` draws the pages on the computer, as PNG files, without a phone:
 each page whole, as a long screenshot shows it, in the states it can be in, and the
 screen at moments of touches and motion. `--lang` picks the language by a locale

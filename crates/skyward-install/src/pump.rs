@@ -85,6 +85,8 @@ pub struct Pumped<L: Link + Send + 'static> {
     pump: Option<JoinHandle<Connection<L>>>,
     fetched: Option<Fetched>,
     started: Option<Instant>,
+    /// Whether the reads are kept, for the trace.
+    traced: bool,
     reads: Vec<Read>,
 }
 
@@ -114,8 +116,16 @@ impl<L: Link + Send + 'static> Pumped<L> {
             pump: None,
             fetched: None,
             started: None,
+            traced: true,
             reads: Vec::new(),
         }
+    }
+
+    /// Keep no trace of the reads: of a file as large as a whole phone, read
+    /// twice, it would grow to a hundred megabytes.
+    pub fn untraced(mut self) -> Pumped<L> {
+        self.traced = false;
+        self
     }
 
     /// What the reads and the pump did, in a line, with the trace kept in
@@ -267,13 +277,15 @@ impl<L: Link + Send + 'static> Source for Pumped<L> {
         let ahead = s.ready.range(index..).count();
         loop {
             if let Some(block) = s.ready.remove(&index) {
-                self.reads.push(Read {
-                    at_ms: began.duration_since(first).as_millis() as u64,
-                    index,
-                    ready,
-                    waited_us: began.elapsed().as_micros() as u64,
-                    ahead,
-                });
+                if self.traced {
+                    self.reads.push(Read {
+                        at_ms: began.duration_since(first).as_millis() as u64,
+                        index,
+                        ready,
+                        waited_us: began.elapsed().as_micros() as u64,
+                        ahead,
+                    });
+                }
                 if block.len() != out.len() {
                     return Err(format!("block {index}: {} bytes for {}", block.len(), out.len()));
                 }

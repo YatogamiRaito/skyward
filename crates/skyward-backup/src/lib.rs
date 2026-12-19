@@ -2,13 +2,13 @@
 //! the files each of its parts is kept in.
 
 pub mod archive;
+pub mod packed;
 pub mod store;
 
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use skyward_files::Ownership;
-use std::io::Write;
 use std::path::Path;
+use store::Shelf;
 
 /// The file in a backup's folder that records what the backup holds. It is
 /// written last, so a folder with one holds a whole backup.
@@ -31,6 +31,31 @@ pub const FORMAT_WITHOUT_STORAGE: u32 = 1;
 /// phone has it. A recovery that knows only the layouts before it restores
 /// no such backup, having no way to leave them.
 pub const FORMAT_WITH_UNREAD: u32 = 3;
+
+/// The layout of a backup that holds the data partition whole, as the
+/// storage holds it, encrypted, with /metadata, which holds its key: it
+/// goes back only onto the phone it was made on, as that phone then was
+/// ([`Whole`]). A recovery that knows only the layouts before it restores
+/// no such backup, taking its data partition for files.
+pub const FORMAT_WITH_WHOLE_DATA: u32 = 4;
+
+/// The names the data partition and /metadata are kept under in a backup
+/// that holds them whole.
+pub const WHOLE_DATA: [&str; 2] = ["userdata", "metadata"];
+
+/// What a backup that holds the data partition whole records of the phone
+/// it was made on, which has to be the same for its data to open again:
+/// the phone itself, by its serial number; its bootloader, whose secure
+/// world unwraps the key; and what the partitions that secure world keeps
+/// its own keys in held.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Whole {
+    pub serial: String,
+    pub bootloader: Option<String>,
+    /// Each partition by its name, with the SHA-256 of what it held, in hex.
+    #[serde(default)]
+    pub keys: Vec<(String, String)>,
+}
 
 /// What a backup can hold, in the order the backup page lists it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +103,10 @@ pub struct Manifest {
     /// called, so that one called anew is found where it was.
     pub name: Option<String>,
     pub note: Option<String>,
+    /// Of a backup that holds the data partition whole, the phone it was
+    /// made on as that phone was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole: Option<Whole>,
     pub items: Vec<Item>,
 }
 
@@ -103,33 +132,47 @@ pub struct Item {
     pub unread: Vec<archive::Unread>,
 }
 
+impl Item {
+    /// Whether it is the data partition, or /metadata, kept whole.
+    pub fn whole_data(&self) -> bool {
+        self.part == Part::Data && WHOLE_DATA.contains(&self.name.as_str())
+    }
+}
+
 impl Manifest {
     /// The layout a backup holding `items` is in.
     pub fn layout(items: &[Item]) -> u32 {
-        if items.iter().all(|i| i.unread.is_empty()) { FORMAT } else { FORMAT_WITH_UNREAD }
+        if items.iter().any(Item::whole_data) {
+            FORMAT_WITH_WHOLE_DATA
+        } else if items.iter().all(|i| i.unread.is_empty()) {
+            FORMAT
+        } else {
+            FORMAT_WITH_UNREAD
+        }
     }
 
     /// The manifest in the backup's `folder`.
     pub fn read(folder: &Path) -> Result<Manifest> {
         let path = folder.join(MANIFEST);
         let text = std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-        let manifest: Manifest = toml::from_str(&text).with_context(|| format!("read {}", path.display()))?;
+        Manifest::parse(&text, &path.display().to_string())
+    }
+
+    /// The manifest that reads as `text`, which is in the file `at`.
+    pub fn parse(text: &str, at: &str) -> Result<Manifest> {
+        let manifest: Manifest = toml::from_str(text).with_context(|| format!("read {at}"))?;
         ensure!(
-            (FORMAT_WITHOUT_STORAGE..=FORMAT_WITH_UNREAD).contains(&manifest.format),
-            "{} is in layout {}, which this recovery does not read",
-            path.display(),
+            (FORMAT_WITHOUT_STORAGE..=FORMAT_WITH_WHOLE_DATA).contains(&manifest.format),
+            "{at} is in layout {}, which this recovery does not read",
             manifest.format
         );
         Ok(manifest)
     }
 
-    /// Write it into the backup's `folder`, given what `ownership` says.
-    pub fn write(&self, folder: &Path, ownership: Ownership) -> Result<()> {
-        let path = folder.join(MANIFEST);
+    /// Put it on the shelf the backup's files are on, the last of them.
+    pub fn write(&self, shelf: &mut dyn Shelf) -> Result<()> {
         let text = toml::to_string(self).context("write the manifest")?;
-        let mut file = skyward_files::make_file(&path, ownership)?;
-        file.write_all(text.as_bytes()).with_context(|| format!("write {}", path.display()))?;
-        file.sync_all().with_context(|| format!("write {}", path.display()))
+        shelf.put_text(MANIFEST, &text).with_context(|| format!("write {MANIFEST}"))
     }
 
     /// Call the backup in `folder` `name` and note `note` of it, either
@@ -160,6 +203,8 @@ impl Manifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use skyward_files::Ownership;
+    use store::Folder;
     use store::Stored;
 
     #[test]
@@ -178,10 +223,11 @@ mod tests {
             data_key: Some("00112233445566778899aabbccddeeff".into()),
             name: Some("Before OS4".into()),
             note: Some("Stock, rooted; the banking app still signed in".into()),
+            whole: None,
             items: vec![item(Part::Boot, "boot", 201_326_592), item(Part::Data, "data", 9_000_000_000), item(Part::Media, "media", 40_000_000_000)],
         };
         assert_eq!(Manifest::layout(&m.items), FORMAT);
-        m.write(&at, Ownership::Kept).unwrap();
+        m.write(&mut Folder::new(&at, Ownership::Kept)).unwrap();
         assert_eq!(Manifest::read(&at).unwrap(), m);
         assert_eq!(m.parts(), [true, false, true, true, false]);
         assert_eq!(m.size(), 100_663_296 + 4_500_000_000 + 20_000_000_000);
@@ -193,8 +239,23 @@ mod tests {
         m.format = Manifest::layout(&m.items);
         assert_eq!(m.format, FORMAT_WITH_UNREAD);
         std::fs::remove_file(at.join(MANIFEST)).unwrap();
-        m.write(&at, Ownership::Kept).unwrap();
+        m.write(&mut Folder::new(&at, Ownership::Kept)).unwrap();
         assert_eq!(Manifest::read(&at).unwrap(), m);
+        // The data partition whole, with /metadata, and the phone it is of.
+        m.items = vec![item(Part::Boot, "boot", 67_108_864), item(Part::Data, "userdata", 243_067_236_352), item(Part::Data, "metadata", 33_554_432)];
+        assert!(m.items[1].whole_data() && m.items[2].whole_data() && !m.items[0].whole_data());
+        m.format = Manifest::layout(&m.items);
+        assert_eq!(m.format, FORMAT_WITH_WHOLE_DATA);
+        m.whole = Some(Whole { serial: "RX0000000000".into(), bootloader: Some("G780GXXSHEYJ1".into()), keys: vec![("keydata".into(), "cd".repeat(32))] });
+        std::fs::remove_file(at.join(MANIFEST)).unwrap();
+        m.write(&mut Folder::new(&at, Ownership::Kept)).unwrap();
+        assert_eq!(Manifest::read(&at).unwrap(), m);
+        assert_eq!(m.parts(), [true, false, true, false, false]);
+        // A layout after it is not read.
+        m.format = FORMAT_WITH_WHOLE_DATA + 1;
+        std::fs::remove_file(at.join(MANIFEST)).unwrap();
+        m.write(&mut Folder::new(&at, Ownership::Kept)).unwrap();
+        assert!(Manifest::read(&at).is_err());
         std::fs::remove_dir_all(&at).unwrap();
     }
 
@@ -206,9 +267,9 @@ mod tests {
         std::fs::write(at.join(MANIFEST), before).unwrap();
         let m = Manifest::read(&at).unwrap();
         assert_eq!((m.format, m.android.as_deref(), m.parts()), (FORMAT_WITHOUT_STORAGE, None, [false, false, true, false, false]));
-        std::fs::write(at.join(MANIFEST), before.replace("format = 1", "format = 4")).unwrap();
+        std::fs::write(at.join(MANIFEST), before.replace("format = 1", "format = 5")).unwrap();
         let e = Manifest::read(&at).unwrap_err();
-        assert!(e.to_string().ends_with("is in layout 4, which this recovery does not read"), "{e:#}");
+        assert!(e.to_string().ends_with("is in layout 5, which this recovery does not read"), "{e:#}");
         std::fs::remove_dir_all(&at).unwrap();
     }
 

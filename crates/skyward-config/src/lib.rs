@@ -121,6 +121,12 @@ pub struct DeviceConfig {
     /// None unless named.
     #[serde(default)]
     pub stopped: Vec<String>,
+    /// Whether the recovery keeps, on the cache partition as it starts,
+    /// what the kernel kept of the starts before: why a phone did not
+    /// start, which is in memory alone until it is switched off. Off,
+    /// nothing is written there for it.
+    #[serde(default)]
+    pub keep_last_start: bool,
 }
 
 /// SELinux in the recovery, as the packer leaves its policy.
@@ -272,6 +278,31 @@ pub struct Backup {
     /// A `*` stands for any one name.
     #[serde(default)]
     pub data_skipped: Vec<String>,
+    /// Partitions outside super that hold part of the installed system, as
+    /// the Galaxy S20 FE's `prism` (its carrier settings, which its ROM zip
+    /// writes beside super): backed up and restored whole with the system,
+    /// by their names. None on a phone that names none.
+    #[serde(default)]
+    pub system_images: Vec<String>,
+    /// Whether the data partition is backed up whole, as the storage holds
+    /// it, encrypted, with /metadata, which holds its key: on a phone whose
+    /// data partition the recovery cannot open, the one way to bring the
+    /// phone back as it was, onto the phone it was made on alone. Off, the
+    /// data partition is backed up file by file, once it is open.
+    #[serde(default)]
+    pub data_whole: bool,
+    /// With the data partition whole, the partitions the phone's secure
+    /// world keeps its own keys in: what they hold has to be as it was at
+    /// the backup for its data to open, and a restore that finds them
+    /// otherwise writes nothing.
+    #[serde(default)]
+    pub data_whole_keys: Vec<String>,
+    /// Whether a computer on the WLAN may take a backup with `adb pull`, and
+    /// serve one back with `adb sideload`, where the recovery brings the
+    /// WLAN up. Off, the backup and restore pages offer the phone's own
+    /// storage and USB drives alone, as before.
+    #[serde(default)]
+    pub computer: bool,
 }
 
 /// What erasing on the wipe page takes in beyond the places every Android
@@ -695,6 +726,14 @@ impl DeviceConfig {
         }
         for name in &cfg.backup.efs {
             ensure!(!name.is_empty() && !name.contains('/'), "[backup] efs: {name} is not a partition's name");
+        }
+        for name in &cfg.backup.data_whole_keys {
+            ensure!(!name.is_empty() && !name.contains('/'), "[backup] data_whole_keys: {name} is not a partition's name");
+        }
+        ensure!(cfg.backup.data_whole || cfg.backup.data_whole_keys.is_empty(), "[backup] data_whole_keys: the data partition is not backed up whole");
+        for name in &cfg.backup.system_images {
+            ensure!(!name.is_empty() && !name.contains('/'), "[backup] system_images: {name} is not a partition's name");
+            ensure!(!cfg.backup.efs.contains(name), "[backup] system_images: {name} is in efs too");
         }
         if let Some(start) = cfg.display.start_brightness {
             ensure!((0.02..=1.0).contains(&start), "[display] start_brightness: {start} is not a share of the normal maximum from 0.02 to 1");
@@ -1187,6 +1226,28 @@ mod tests {
             let cfg = DeviceConfig::parse(xiaomi).unwrap();
             assert!(!cfg.wipe.data_made_here && !cfg.wipe.careful_reset);
         }
+    }
+
+    #[test]
+    fn only_a_phone_that_names_them_backs_up_partitions_of_its_system_outside_super() {
+        let cfg = DeviceConfig::parse(include_str!("../../../devices/r8q.toml")).unwrap();
+        assert_eq!(cfg.backup.system_images, ["prism"]);
+        assert!(["omr", "optics"].iter().all(|p| cfg.backup.efs.iter().any(|e| e == p)), "held, so backed up only, as EFS is");
+        assert!(cfg.backup.data_whole);
+        assert_eq!(cfg.backup.data_whole_keys, ["keydata", "keyrefuge", "keystore"]);
+        assert!(cfg.backup.computer && cfg.keep_last_start);
+        let plain = DeviceConfig::parse("[device]\ncodename = \"x\"\n").unwrap();
+        assert!(plain.backup.system_images.is_empty() && !plain.backup.data_whole && plain.backup.data_whole_keys.is_empty());
+        assert!(!plain.backup.computer, "no computer on the WLAN where the device does not ask for one");
+        assert!(!plain.keep_last_start, "nothing kept of the last start where it does not either");
+        for xiaomi in [include_str!("../../../devices/houji.toml"), include_str!("../../../devices/shennong.toml")] {
+            let cfg = DeviceConfig::parse(xiaomi).unwrap();
+            assert!(cfg.backup.system_images.is_empty() && !cfg.backup.data_whole, "file by file, as before");
+            assert!(!cfg.backup.computer && !cfg.keep_last_start, "the storage and USB drives, and nothing kept, as before");
+        }
+        assert!(DeviceConfig::parse("[device]\ncodename = \"x\"\n[backup]\ndata_whole_keys = [\"k\"]\n").is_err(), "keys only with the data partition whole");
+        assert!(DeviceConfig::parse("[device]\ncodename = \"x\"\n[backup]\nsystem_images = [\"a/b\"]\n").is_err());
+        assert!(DeviceConfig::parse("[device]\ncodename = \"x\"\n[backup]\nefs = [\"p\"]\nsystem_images = [\"p\"]\n").is_err());
     }
 
     #[test]

@@ -22,6 +22,8 @@ mod keys;
 // The recovery runs on Android; its tests run on a computer too.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod kupdate;
+#[cfg(any(target_os = "android", test))]
+mod laststart;
 #[cfg(target_os = "android")]
 mod merge;
 #[cfg(target_os = "android")]

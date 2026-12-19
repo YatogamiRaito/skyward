@@ -1,14 +1,14 @@
-//! `adb sideload` over the WLAN: the phone listens where its WLAN address
-//! is, as adbd does on port 5555, for one computer at a time. A computer
-//! that goes away is waited for again, as a cable put back is; one that
-//! never comes, or the screen cancelling, ends the waiting.
+//! The computer's adb over the WLAN: the phone listens where its WLAN
+//! address is, as adbd does on port 5555, for one computer at a time. A
+//! computer that goes away is waited for again, as a cable put back is; one
+//! that never comes, or the screen cancelling, ends the waiting.
 
 use crate::adb::Link;
+use crate::auth::Key;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Where adbd listens on a network, and so where `adb connect <address>`
@@ -22,14 +22,30 @@ const LOOK: Duration = Duration::from_millis(200);
 /// waited for before it is taken to have gone, as a cable pulled out is.
 const SILENT: Duration = Duration::from_secs(60);
 
+/// The keys of the computers the screen let in over the WLAN since the
+/// recovery started: kept only in memory, so that each start asks again.
+static ALLOWED: Mutex<Vec<Key>> = Mutex::new(Vec::new());
+
+/// The computers let in since the recovery started, by their keys.
+pub fn allowed() -> Vec<Key> {
+    ALLOWED.lock().map(|keys| keys.clone()).unwrap_or_default()
+}
+
+/// Keep `keys` as those let in.
+pub fn allow(keys: &[Key]) {
+    if let Ok(mut allowed) = ALLOWED.lock() {
+        *allowed = keys.to_vec();
+    }
+}
+
 /// What the screen answers a computer asking to be let in: no, once
 /// waiting is stopped or `until` has passed with no answer, so that a
 /// computer the screen is not answering about keeps the listening from
 /// ending by itself no longer than one that never came.
-pub fn answer(answers: &Receiver<bool>, stop: &AtomicBool, until: Instant) -> bool {
+pub fn answer(answers: &Receiver<bool>, stopped: &dyn Fn() -> bool, until: Instant) -> bool {
     loop {
         let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() || stop.load(Ordering::SeqCst) {
+        if left.is_zero() || stopped() {
             return false;
         }
         match answers.recv_timeout(left.min(LOOK)) {
@@ -40,13 +56,20 @@ pub fn answer(answers: &Receiver<bool>, stop: &AtomicBool, until: Instant) -> bo
     }
 }
 
+/// Where the phone listens from here on, given where it does: another
+/// address, or none where it stays.
+pub type Moves = Box<dyn FnMut(SocketAddr) -> Option<SocketAddr> + Send>;
+
 /// The computer's side of a connection over the network.
 pub struct Network {
     listener: TcpListener,
     stream: Option<TcpStream>,
-    /// Set to stop waiting: a read then fails with
+    /// Whether waiting is to stop: a read then fails with
     /// [`ErrorKind::Interrupted`].
-    stop: Arc<AtomicBool>,
+    stop: Box<dyn Fn() -> bool + Send>,
+    /// Where the phone's address goes, asked while no computer is
+    /// connected.
+    moves: Option<Moves>,
     /// Until when a computer is waited for to connect and prove who it is,
     /// as the screen said: the listening ends by itself then, with
     /// [`ErrorKind::TimedOut`], and so does a computer that connected and
@@ -55,17 +78,62 @@ pub struct Network {
     /// Whether the computer on the connection proved who it is, so that it
     /// stays past `until`.
     trusted: bool,
+    /// Whether the phone waits for whoever is at the computer to run a
+    /// command, which may take its while: a computer that says nothing
+    /// meanwhile has not gone.
+    patient: bool,
     /// Who connected last, for the log.
     pub peer: Option<SocketAddr>,
 }
 
 impl Network {
     /// Listen at `address`, for a computer to connect until `wait` has
-    /// passed; `stop` stops the waiting.
-    pub fn listen(address: SocketAddr, wait: Duration, stop: Arc<AtomicBool>) -> io::Result<Network> {
+    /// passed, or `stop` says to wait no longer.
+    pub fn listen(address: SocketAddr, wait: Duration, stop: impl Fn() -> bool + Send + 'static) -> io::Result<Network> {
         let listener = TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
-        Ok(Network { listener, stream: None, stop, until: Instant::now() + wait, trusted: false, peer: None })
+        let until = Instant::now() + wait;
+        Ok(Network { listener, stream: None, stop: Box::new(stop), moves: None, until, trusted: false, patient: false, peer: None })
+    }
+
+    /// Listen where `moves` says the phone's address went: a network
+    /// joined again may give it another.
+    pub fn following(mut self, moves: Moves) -> Network {
+        self.moves = Some(moves);
+        self
+    }
+
+    /// Wait for a command on the computer, for `wait` at most from now, the
+    /// computer on the connection staying where there is one; until
+    /// [`at_work`](Network::at_work) says one is under way.
+    pub fn wait_for_command(&mut self, wait: Duration) {
+        self.until = Instant::now() + wait;
+        self.patient = true;
+    }
+
+    /// Let the computer on the connection go: what comes next is a
+    /// connection of its own.
+    pub fn hang_up(&mut self) {
+        let _ = self.gone();
+    }
+
+    /// The computer's command is under way: saying nothing for long, the
+    /// computer has gone.
+    pub fn at_work(&mut self) {
+        self.patient = false;
+    }
+
+    /// Listen where the phone's address went, if it did. One not there
+    /// yet, as while the network is being joined, is tried again.
+    fn follow(&mut self) -> io::Result<()> {
+        let at = self.listener.local_addr()?;
+        if let Some(to) = self.moves.as_mut().and_then(|moves| moves(at)).filter(|to| *to != at)
+            && let Ok(listener) = TcpListener::bind(to)
+        {
+            listener.set_nonblocking(true)?;
+            self.listener = listener;
+        }
+        Ok(())
     }
 
     /// Where it listens.
@@ -74,7 +142,7 @@ impl Network {
     }
 
     fn stopped(&self) -> bool {
-        self.stop.load(Ordering::SeqCst)
+        (self.stop)()
     }
 
     /// The computer's connection, waiting for one to come where there is
@@ -87,11 +155,13 @@ impl Network {
             if Instant::now() >= self.until {
                 return Err(io::Error::new(ErrorKind::TimedOut, "no computer connected in time"));
             }
+            self.follow()?;
             match self.listener.accept() {
                 Ok((stream, peer)) => {
                     stream.set_nonblocking(false)?;
                     stream.set_nodelay(true)?;
                     stream.set_read_timeout(Some(LOOK))?;
+                    stream.set_write_timeout(Some(LOOK))?;
                     self.peer = Some(peer);
                     self.stream = Some(stream);
                 }
@@ -113,9 +183,10 @@ impl Network {
         ErrorKind::ConnectionAborted.into()
     }
 
-    /// Whether the time for a computer to come and prove who it is ran out.
+    /// Whether the time for a computer to come and prove who it is, or for
+    /// a command to be run on it, ran out.
     fn too_late(&self) -> bool {
-        !self.trusted && Instant::now() >= self.until
+        (!self.trusted || self.patient) && Instant::now() >= self.until
     }
 }
 
@@ -136,7 +207,7 @@ impl Link for Network {
                         return Err(ErrorKind::Interrupted.into());
                     }
                     silent += LOOK;
-                    if silent >= SILENT {
+                    if silent >= SILENT && !self.patient {
                         return Err(self.gone());
                     }
                 }
@@ -154,12 +225,33 @@ impl Link for Network {
         let _ = self.gone();
     }
 
-    fn write(&mut self, data: &[u8]) -> io::Result<()> {
-        let Some(stream) = self.stream.as_mut() else { return Err(ErrorKind::ConnectionAborted.into()) };
-        match stream.write_all(data) {
-            Ok(()) => Ok(()),
-            Err(_) => Err(self.gone()),
+    /// A computer that takes nothing for as long as one that says nothing
+    /// is waited for has gone, and waiting on it ends when stopped, as a
+    /// read does.
+    fn write(&mut self, mut data: &[u8]) -> io::Result<()> {
+        let mut silent = Duration::ZERO;
+        while !data.is_empty() {
+            let Some(stream) = self.stream.as_mut() else { return Err(ErrorKind::ConnectionAborted.into()) };
+            match stream.write(data) {
+                Ok(0) => return Err(self.gone()),
+                Ok(n) => {
+                    data = &data[n..];
+                    silent = Duration::ZERO;
+                }
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    if self.stopped() {
+                        return Err(ErrorKind::Interrupted.into());
+                    }
+                    silent += LOOK;
+                    if silent >= SILENT {
+                        return Err(self.gone());
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(_) => return Err(self.gone()),
+            }
         }
+        Ok(())
     }
 }
 
@@ -167,10 +259,13 @@ impl Link for Network {
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     fn listening(wait: Duration) -> (Network, Arc<AtomicBool>) {
         let stop = Arc::new(AtomicBool::new(false));
-        let net = Network::listen((Ipv4Addr::LOCALHOST, 0).into(), wait, stop.clone()).unwrap();
+        let stopped = stop.clone();
+        let net = Network::listen((Ipv4Addr::LOCALHOST, 0).into(), wait, move || stopped.load(Ordering::SeqCst)).unwrap();
         (net, stop)
     }
 
@@ -252,20 +347,83 @@ mod tests {
     }
 
     #[test]
+    fn a_computer_no_command_is_run_on_stays_while_one_is_waited_for_and_no_longer() {
+        let (mut net, _) = listening(Duration::from_secs(10));
+        let at = net.address().unwrap();
+        let mut c = TcpStream::connect(at).unwrap();
+        c.write_all(b"one").unwrap();
+        net.read(&mut [0u8; 8]).unwrap();
+        net.trusted();
+        net.wait_for_command(Duration::from_millis(500));
+        let started = Instant::now();
+        assert_eq!(net.read(&mut [0u8; 8]).unwrap_err().kind(), ErrorKind::TimedOut, "nobody ran a command");
+        assert!(started.elapsed() >= Duration::from_millis(400) && started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_write_the_computer_does_not_take_ends_when_stopped() {
+        let (mut net, stop) = listening(Duration::from_secs(10));
+        let at = net.address().unwrap();
+        let mut c = TcpStream::connect(at).unwrap();
+        c.write_all(b"pull").unwrap();
+        net.read(&mut [0u8; 8]).unwrap();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            stop.store(true, Ordering::SeqCst);
+        });
+        // More than the network and the computer keep of what it has not
+        // read.
+        assert_eq!(net.write(&vec![0u8; 64 << 20]).unwrap_err().kind(), ErrorKind::Interrupted);
+        stopper.join().unwrap();
+        drop(c);
+    }
+
+    #[test]
+    fn a_phone_that_got_another_address_listens_there() {
+        let (net, _) = listening(Duration::from_secs(10));
+        let first = net.address().unwrap();
+        // A port nothing listens on, at an address of its own.
+        let free = TcpListener::bind((Ipv4Addr::new(127, 0, 0, 2), 0)).unwrap().local_addr().unwrap();
+        let moved = Instant::now() + Duration::from_millis(600);
+        let mut net = net.following(Box::new(move |at| match Instant::now() >= moved {
+            true => Some(free),
+            false => Some(at),
+        }));
+        let computer = std::thread::spawn(move || {
+            drop(TcpStream::connect(first).expect("where it listens at first"));
+            let mut c = loop {
+                match TcpStream::connect(free) {
+                    Ok(c) => break c,
+                    Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                }
+            };
+            c.write_all(b"there").unwrap();
+            let mut back = [0u8; 2];
+            c.read_exact(&mut back).unwrap();
+        });
+        let mut buf = [0u8; 8];
+        assert_eq!(net.read(&mut buf).unwrap_err().kind(), ErrorKind::ConnectionAborted, "the one that came and went");
+        let n = net.read(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"there");
+        net.write(b"ok").unwrap();
+        computer.join().unwrap();
+        assert_eq!(net.address().unwrap(), free);
+        assert!(TcpStream::connect(first).is_err(), "and no more where it did");
+    }
+
+    #[test]
     fn the_screen_is_waited_for_only_until_listening_would_have_ended() {
         let (tell, answers) = std::sync::mpsc::channel();
-        let stop = AtomicBool::new(false);
         tell.send(true).unwrap();
-        assert!(answer(&answers, &stop, Instant::now() + Duration::from_secs(5)));
+        assert!(answer(&answers, &|| false, Instant::now() + Duration::from_secs(5)));
         let started = Instant::now();
-        assert!(!answer(&answers, &stop, Instant::now() + Duration::from_millis(300)), "no answer in time is no");
+        assert!(!answer(&answers, &|| false, Instant::now() + Duration::from_millis(300)), "no answer in time is no");
         assert!(started.elapsed() < Duration::from_secs(2));
-        stop.store(true, Ordering::SeqCst);
         tell.send(true).unwrap();
-        assert!(!answer(&answers, &stop, Instant::now() + Duration::from_secs(5)), "stopped is no");
+        assert!(!answer(&answers, &|| true, Instant::now() + Duration::from_secs(5)), "stopped is no");
         let (tell, answers) = std::sync::mpsc::channel::<bool>();
         drop(tell);
-        assert!(!answer(&answers, &AtomicBool::new(false), Instant::now() + Duration::from_secs(5)), "no screen is no");
+        assert!(!answer(&answers, &|| false, Instant::now() + Duration::from_secs(5)), "no screen is no");
     }
 
     #[test]

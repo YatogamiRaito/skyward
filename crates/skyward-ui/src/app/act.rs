@@ -146,6 +146,12 @@ impl App {
                     self.refresh();
                     return vec![Effect::Pair(allow)];
                 }
+                if let Some(computer) = self.state.backup_job.as_mut().and_then(|job| job.computer.as_mut())
+                    && computer.pairing.take().is_some()
+                {
+                    self.refresh();
+                    return vec![Effect::Pair(allow)];
+                }
             }
             Action::FlashPartition(k) => {
                 if let Install::Choosing(choice) = &mut self.state.install
@@ -348,25 +354,42 @@ impl App {
                     self.refresh();
                 }
             }
+            Action::BackupPart(MODEM_PART) if self.state.backup_computer => {
+                self.state.computer_modem = !self.state.computer_modem;
+                self.refresh();
+            }
             Action::BackupPart(k) => {
-                self.state.backup[k].toggle();
+                self.state.backup = super::backup::chosen_with(self.state.backup, k, self.state.data_whole, [true; 5]);
                 self.refresh();
             }
             Action::BackupTo(place) => {
                 self.state.backup_to = place;
+                self.state.backup_computer = false;
+                self.refresh();
+            }
+            // Only where the device offers it: its rows show nowhere else.
+            Action::BackupToComputer if !self.state.computer_backup => {}
+            Action::BackupToComputer => {
+                if !self.state.backup_computer {
+                    (self.state.backup_computer, self.state.computer_modem) = (true, false);
+                }
                 self.refresh();
             }
             // All a backup holds is ticked to restore at first.
             Action::OpenBackup(i) => {
                 let entry = self.state.backups[i].clone();
-                let parts = entry.held.as_ref().map_or([false; 5], |h| h.parts);
-                self.state.restore = Some((entry, parts));
-                self.state.asking_delete = false;
-                self.open(Screen::RestoreBackup);
+                self.show_backup(entry);
             }
+            Action::RestoreFromComputer if !self.state.computer_backup => {}
+            Action::RestoreFromComputer => match self.state.wlan_address() {
+                Some(address) => return vec![Effect::RestoreFromComputer(address)],
+                None => self.say(l.pick(texts::update::WLAN_FIRST), now),
+            },
             Action::RestorePart(k) => {
-                let (_, parts) = self.state.restore.as_mut().expect("the restore page shows a backup");
-                parts[k].toggle();
+                let data_whole = self.state.data_whole;
+                let (entry, parts) = self.state.restore.as_mut().expect("the restore page shows a backup");
+                let held = entry.held.as_ref().map_or([false; 5], |h| h.parts);
+                *parts = super::backup::chosen_with(*parts, k, data_whole, held);
                 self.refresh();
             }
             Action::NameBackup(field) => self.name_backup(field),
@@ -896,10 +919,13 @@ impl App {
             }
             Confirm::Backup => {
                 let s = &self.state;
-                let refused = if !s.backup.contains(&true) {
+                let parts = s.backup_parts();
+                let refused = if !parts.contains(&true) {
                     Some(texts::toast::CHOOSE_BACKUP)
-                } else if (s.backup[DATA_PART] || s.backup[MEDIA_PART]) && s.data != Data::Open {
+                } else if ((parts[DATA_PART] && !s.data_whole) || parts[MEDIA_PART]) && s.data != Data::Open {
                     Some(texts::toast::DECRYPT_TO_BACK_UP)
+                } else if s.backup_computer {
+                    s.wlan_address().is_none().then_some(texts::update::WLAN_FIRST)
                 } else if s.place_open(s.backup_to) {
                     None
                 } else {
@@ -911,7 +937,10 @@ impl App {
                     })
                 };
                 let (name, note) = (s.backup_name.clone(), s.backup_note.clone());
-                let backup = Effect::Backup { parts: s.backup, place: s.backup_to, compress: s.compress, verify: s.verify, name, note };
+                let backup = match s.wlan_address().filter(|_| s.backup_computer) {
+                    Some(address) => Effect::BackupToComputer { parts, address, compress: s.compress, name, note },
+                    None => Effect::Backup { parts, place: s.backup_to, compress: s.compress, verify: s.verify, name, note },
+                };
                 match refused {
                     Some(why) => self.say(l.pick(why), now),
                     None => fx.push(backup),
@@ -923,13 +952,16 @@ impl App {
                 // The files of the data partition and of internal storage go
                 // back into a data partition that is open: one erased is
                 // made again by the system, as it next starts.
-                let files = parts[DATA_PART] || parts[MEDIA_PART];
+                let files = (parts[DATA_PART] && !self.state.data_whole) || parts[MEDIA_PART];
                 if !parts.contains(&true) {
                     self.say(l.pick(texts::toast::CHOOSE_RESTORE), now);
                 } else if files && self.state.data == Data::Erased {
                     self.say(l.pick(texts::toast::RESTORE_ONCE_MADE), now);
                 } else if files && self.state.data != Data::Open {
                     self.say(l.pick(texts::toast::DECRYPT_TO_RESTORE), now);
+                } else if self.state.from_computer() {
+                    fx.push(Effect::RestoreChosen(*parts));
+                    self.chosen_from_computer();
                 } else {
                     fx.push(restore);
                 }

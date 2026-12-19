@@ -1,5 +1,5 @@
 use crate::app::{
-    Action, BackupAt, BackupEnd, BackupField, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field, FileKind,
+    Action, BackupAt, BackupEnd, BackupField, BackupJob, Check, ClashChoice, Computer, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field, FileKind,
     FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, Install, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log,
     Menu, Missing, Part, Pick, Place, Region, Rows,
     Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
@@ -274,6 +274,11 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
                 .trail(Trail::Arrow),
         );
         opens.push(Some(Action::Open(Screen::Install)));
+    }
+    if cx.state.restore_unfinished {
+        let again = l.pick(texts::home::RESTORE_AGAIN);
+        rows.push(Row::new(l.pick(texts::home::RESTORE_UNFINISHED)).icon(RED, Icon::Restore).subtitle(again).trail(Trail::Arrow));
+        opens.push(Some(Action::Open(Screen::Restore)));
     }
     // A kernel update that can be taken back: the new kernel did not
     // start, or has not been confirmed yet.
@@ -1930,21 +1935,20 @@ pub fn backup(cx: &Ctx) -> Frame {
     let top = t.m.content_top;
     let y = widgets::section_first(&mut c, t, f, top, l.pick(texts::backup::CONTENTS));
     let system = fmt::snapshot_backup_note(l, &i.snapshot).unwrap_or(l.pick(texts::backup::SYSTEM_HOLDS));
-    let (data, media) = match s.data == Data::Open {
-        true => (texts::backup::DATA_HOLDS, texts::backup::MEDIA_HOLDS),
-        false => (texts::backup::DATA_HOLDS_LOCKED, texts::backup::MEDIA_HOLDS_LOCKED),
+    let (data, media) = match (s.data_whole, s.data == Data::Open) {
+        (true, _) => (texts::backup::DATA_HOLDS_WHOLE, texts::backup::MEDIA_HOLDS),
+        (false, true) => (texts::backup::DATA_HOLDS, texts::backup::MEDIA_HOLDS),
+        (false, false) => (texts::backup::DATA_HOLDS_LOCKED, texts::backup::MEDIA_HOLDS_LOCKED),
     };
     let boot = l.pick(texts::backup::BOOT_HOLDS);
-    let modem = l.pick(texts::backup::MODEM_HOLDS);
+    let modem = l.pick(if s.backup_computer { texts::backup::MODEM_UNENCRYPTED } else { texts::backup::MODEM_HOLDS });
     let subs = [boot, system, l.pick(data), l.pick(media), modem];
-    let rows: Vec<Row> = BACKUP_PARTS
-        .iter()
-        .zip(subs)
-        .enumerate()
-        .map(|(k, (name, sub))| Row::new(l.pick(*name)).subtitle(sub).trail(Trail::Check(s.backup[k])))
-        .collect();
+    let taken = s.backup_parts();
+    // Internal storage is in the data partition backed up whole.
+    let shown: Vec<usize> = (0..BACKUP_PARTS.len()).filter(|&k| !(s.data_whole && k == MEDIA_PART)).collect();
+    let rows: Vec<Row> = shown.iter().map(|&k| Row::new(l.pick(BACKUP_PARTS[k])).subtitle(subs[k]).trail(Trail::Check(taken[k]))).collect();
     let parts = widgets::list(&mut c, t, f, y, &rows);
-    out.extend(hits(&parts.rows, &[0, 1, 2, 3, 4].map(Action::BackupPart)));
+    out.extend(hits(&parts.rows, &shown.iter().map(|&k| Action::BackupPart(k)).collect::<Vec<_>>()));
     let y = widgets::section(&mut c, t, f, parts.bottom, l.pick(texts::backup::SAVE_TO));
     let storage = match (s.data.storage_open(), i.storage.and_then(|storage| storage.free).map(fmt::gb)) {
         (true, Some(free)) => texts::backup::free(l, free),
@@ -1957,19 +1961,31 @@ pub fn backup(cx: &Ctx) -> Frame {
         Some(UsbDrive::Unreadable(_)) => texts::usb_drive::UNREADABLE,
         None => texts::usb_drive::WANTED,
     });
-    let places = widgets::list(&mut c, t, f, y, &[
-        Row::new(place_name(l, Place::Storage)).subtitle(&storage).trail(Trail::Check(s.backup_to == Place::Storage)),
-        Row::new(place_name(l, Place::UsbDrive)).subtitle(usb).trail(Trail::Check(s.backup_to == Place::UsbDrive)),
-    ]);
-    out.extend(hits(&places.rows, &[Action::BackupTo(Place::Storage), Action::BackupTo(Place::UsbDrive)]));
+    let on = |place| !s.backup_computer && s.backup_to == place;
+    let mut rows = vec![
+        Row::new(place_name(l, Place::Storage)).subtitle(&storage).trail(Trail::Check(on(Place::Storage))),
+        Row::new(place_name(l, Place::UsbDrive)).subtitle(usb).trail(Trail::Check(on(Place::UsbDrive))),
+    ];
+    // Only a phone whose WLAN the recovery brings up reaches a computer.
+    if s.computer_backup && s.wlan.is_some() {
+        rows.push(Row::new(l.pick(texts::backup::COMPUTER)).subtitle(wlan_standing(s)).trail(Trail::Check(s.backup_computer)));
+    }
+    let places = widgets::list(&mut c, t, f, y, &rows);
+    out.extend(hits(&places.rows, &[Action::BackupTo(Place::Storage), Action::BackupTo(Place::UsbDrive), Action::BackupToComputer]));
     let named = name_rows(&mut c, cx, places.bottom, s.backup_name.as_deref(), s.backup_note.as_deref(), &mut out);
     let y = widgets::section(&mut c, t, f, named, l.pick(texts::common::OPTIONS));
-    let options = widgets::list(&mut c, t, f, y, &[
-        Row::new(l.pick(texts::backup::COMPRESS)).subtitle(l.pick(texts::backup::COMPRESS_NOTE)).trail(Trail::Switch(s.compress)),
-        Row::new(l.pick(texts::backup::VERIFY)).subtitle(l.pick(texts::backup::VERIFY_NOTE)).trail(Trail::Switch(s.verify)),
-    ]);
-    out.extend(hits(&options.rows, &[Action::Toggle(Switch::Compress), Action::Toggle(Switch::Verify)]));
-    let y = widgets::footnote(&mut c, t, f, options.bottom, l.pick(texts::backup::NOTE));
+    // A backup the computer takes is not kept on the phone to be read back:
+    // a restore checks it before it writes anything.
+    let mut rows = vec![Row::new(l.pick(texts::backup::COMPRESS)).subtitle(l.pick(texts::backup::COMPRESS_NOTE)).trail(Trail::Switch(s.compress))];
+    let mut switches = vec![Action::Toggle(Switch::Compress)];
+    if !s.backup_computer {
+        rows.push(Row::new(l.pick(texts::backup::VERIFY)).subtitle(l.pick(texts::backup::VERIFY_NOTE)).trail(Trail::Switch(s.verify)));
+        switches.push(Action::Toggle(Switch::Verify));
+    }
+    let options = widgets::list(&mut c, t, f, y, &rows);
+    out.extend(hits(&options.rows, &switches));
+    let note = l.pick(if s.backup_computer { texts::backup::COMPUTER_NOTE } else { texts::backup::NOTE });
+    let y = widgets::footnote(&mut c, t, f, options.bottom, note);
     let (label, danger) = confirm_label(Confirm::Backup, cx.state);
     let track = widgets::confirm(&mut c, t, f, y + t.m.dp(24.0), label, danger, s.confirm);
     out.push(Hit { rect: track, action: Action::Confirm(Confirm::Backup) });
@@ -2038,7 +2054,12 @@ pub fn restore(cx: &Ctx) -> Frame {
         out.extend(list.rows.iter().enumerate().map(|(k, &rect)| Hit { rect, action: Action::OpenBackup(k) }));
         list.bottom
     };
-    let bottom = widgets::footnote(&mut c, t, f, bottom, l.pick(texts::restore::NOTE));
+    let mut bottom = widgets::footnote(&mut c, t, f, bottom, l.pick(texts::restore::NOTE));
+    if s.computer_backup && s.wlan.is_some() {
+        let computer = widgets::list(&mut c, t, f, bottom + t.m.card_gap, &[Row::new(l.pick(texts::backup::COMPUTER)).subtitle(wlan_standing(s))]);
+        out.extend(hits(&computer.rows, &[Action::RestoreFromComputer]));
+        bottom = computer.bottom;
+    }
     Frame::new(t, fit(c, t, bottom), out, l.pick(texts::page::RESTORE), top)
 }
 
@@ -2059,10 +2080,11 @@ pub fn restore_backup(cx: &Ctx) -> Frame {
             widgets::footnote(&mut c, t, f, y, &texts::restore::unreadable(l, why))
         }
         Ok(held) => {
+            let at = if s.from_computer() { l.pick(texts::backup::COMPUTER) } else { place_name(l, entry.place) };
             let mut facts = vec![
                 (l.pick(texts::restore::MADE), fmt::datetime(l, held.made, s.zone())),
                 (l.pick(texts::common::SIZE), fmt::bytes(held.size)),
-                (location, place_name(l, entry.place).to_string()),
+                (location, at.to_string()),
             ];
             if let Some(system) = &held.system {
                 facts.push((l.pick(texts::restore::SYSTEM_VERSION), system.clone()));
@@ -2070,8 +2092,17 @@ pub fn restore_backup(cx: &Ctx) -> Frame {
             if let Some(slot) = held.slot {
                 facts.push((l.pick(texts::slot::TITLE), slot.letter().to_string()));
             }
-            let y = widgets::info_card(&mut c, t, f, top, &facts);
-            let y = name_rows(&mut c, cx, y, held.name.as_deref(), held.note.as_deref(), &mut out);
+            // What the computer keeps is only read: its name and note show,
+            // and are not changed here.
+            if s.from_computer() {
+                use texts::backup::naming as said;
+                let kept = [(said::NAME, &held.name), (said::NOTE, &held.note)];
+                facts.extend(kept.into_iter().filter_map(|(what, text)| Some((l.pick(what), text.clone()?))));
+            }
+            let mut y = widgets::info_card(&mut c, t, f, top, &facts);
+            if !s.from_computer() {
+                y = name_rows(&mut c, cx, y, held.name.as_deref(), held.note.as_deref(), &mut out);
+            }
             if held.device != i.codename {
                 widgets::footnote(&mut c, t, f, y, &texts::backup::refused::other_phone(l, &held.device))
             } else {
@@ -2082,7 +2113,8 @@ pub fn restore_backup(cx: &Ctx) -> Frame {
                 out.extend(list.rows.iter().zip(&kept).map(|(&rect, &k)| Hit { rect, action: Action::RestorePart(k) }));
                 let mut y = widgets::footnote(&mut c, t, f, list.bottom, l.pick(texts::restore::OVERWRITES));
                 if chosen[DATA_PART] {
-                    y = widgets::footnote(&mut c, t, f, y, l.pick(texts::restore::DATA_NOTE));
+                    let note = if s.data_whole { texts::restore::DATA_WHOLE_NOTE } else { texts::restore::DATA_NOTE };
+                    y = widgets::footnote(&mut c, t, f, y, l.pick(note));
                 }
                 if chosen[MEDIA_PART] {
                     y = widgets::footnote(&mut c, t, f, y, l.pick(texts::restore::MEDIA_NOTE));
@@ -2110,6 +2142,9 @@ pub fn restore_backup(cx: &Ctx) -> Frame {
             }
         }
     };
+    if s.from_computer() {
+        return Frame::new(t, fit(c, t, y), out, l.pick(texts::restore::TITLE), top);
+    }
     let delete = widgets::list(&mut c, t, f, y + t.m.dp(28.0), &[Row::new(l.pick(texts::restore::DELETE)).tint(t.pal.danger).trail(Trail::None)]);
     out.extend(hits(&delete.rows, &[Action::AskDelete]));
     let mut bottom = delete.bottom;
@@ -2292,7 +2327,9 @@ pub fn backup_job(cx: &Ctx) -> Frame {
     use texts::backup::job as said;
     let icon = if job.restore { Icon::Restore } else { Icon::Backup };
     let writing = job.at.is_some_and(|a| !a.checking);
+    let waiting = job.computer.as_ref().filter(|computer| job.outcome.is_none() && !computer.at_work);
     let mut y = match &job.outcome {
+        None if let Some(computer) = waiting => waiting_computer(&mut c, cx, computer, &mut out),
         None => {
             let (title, detail, done) = match job.at {
                 Some(a) => {
@@ -2312,6 +2349,7 @@ pub fn backup_job(cx: &Ctx) -> Frame {
             let (title, color, detail) = match end {
                 BackupEnd::Saved { name, .. } => {
                     let saved = match job.place {
+                        _ if job.computer.is_some() => said::saved_to_computer(l, name),
                         Place::Storage => said::saved_to_storage(l, name),
                         Place::UsbDrive => said::saved_to_usb_drive(l, name),
                     };
@@ -2332,8 +2370,10 @@ pub fn backup_job(cx: &Ctx) -> Frame {
     match &job.outcome {
         None => {
             let note = match (job.restore, job.at, job.place) {
+                (false, _, _) if job.computer.is_some() => said::BACKUP_KEEP_WLAN,
                 (false, _, Place::Storage) => said::BACKUP_KEEP_POWER,
                 (false, _, Place::UsbDrive) => said::BACKUP_KEEP_USB_DRIVE,
+                (true, Some(a), _) if !a.checking && job.computer.is_some() => said::RESTORE_KEEP_WLAN,
                 (true, Some(a), Place::Storage) if !a.checking => said::RESTORE_KEEP_POWER,
                 (true, Some(a), Place::UsbDrive) if !a.checking => said::RESTORE_KEEP_USB_DRIVE,
                 (true, _, _) => said::NOTHING_UNTIL_VERIFIED,
@@ -2357,6 +2397,10 @@ pub fn backup_job(cx: &Ctx) -> Frame {
                 }
                 BackupEnd::Failed(why) => y = widgets::footnote(&mut c, t, f, y, why),
                 _ => {}
+            }
+            // adb leaves on the computer what came of a file cut off.
+            if job.computer.is_some() && !job.restore && !job.plan.is_empty() && !matches!(end, BackupEnd::Saved { .. }) {
+                y = widgets::footnote(&mut c, t, f, y, l.pick(said::NOT_WHOLE_ON_COMPUTER));
             }
             let (rows, acts): (Vec<Row>, Vec<Action>) = match end {
                 BackupEnd::Restored { .. } => (
@@ -2390,6 +2434,60 @@ pub fn backup_job(cx: &Ctx) -> Frame {
         (Some(_), true) => said::RESTORE_INCOMPLETE,
     });
     Frame { back: job.outcome.is_some(), ..Frame::new(t, fit(c, t, y), out, title, top) }
+}
+
+/// What the row of a computer on the WLAN says under it.
+fn wlan_standing(s: &State) -> &'static str {
+    s.lang.pick(if s.wlan_address().is_some() { texts::backup::CONNECTED } else { texts::update::WLAN_FIRST })
+}
+
+/// A backup's page while the phone waits for the computer on the WLAN to
+/// take it, or to serve it: what to run on the computer, or whether to let in the one
+/// asking. Returns where it ends.
+fn waiting_computer(c: &mut Canvas, cx: &Ctx, computer: &Computer, out: &mut Vec<Hit>) -> f32 {
+    let (t, f, l) = (cx.t, cx.f, cx.state.lang);
+    let top = t.m.content_top;
+    use texts::backup::job as said;
+    if let Some((fingerprint, name)) = &computer.pairing {
+        let key = texts::installing::pair_key(l, fingerprint);
+        let row = Row::new(l.pick(texts::installing::PAIR)).icon(ORANGE, Icon::Shield).subtitle(&key).trail(Trail::None);
+        let y = widgets::list(c, t, f, top, &[row]).bottom;
+        // Who made the key, as the computer says: its own words, cut short.
+        let named: String = name.chars().filter(|c| !c.is_control()).take(NAME_SHOWN).collect();
+        let y = match named.is_empty() {
+            true => y,
+            false => widgets::footnote(c, t, f, y, &named),
+        };
+        let allow = Row::new(l.pick(texts::installing::ALLOW)).icon(GREEN, Icon::Shield);
+        let refuse = Row::new(l.pick(texts::installing::REFUSE)).icon(RED, Icon::Wipe);
+        let answer = widgets::list(c, t, f, y + t.m.card_gap, &[allow, refuse]);
+        out.extend(hits(&answer.rows, &[Action::Pair(true), Action::Pair(false)]));
+        return widgets::footnote(c, t, f, answer.bottom, l.pick(texts::installing::PAIR_NOTE));
+    }
+    let Some(address) = &computer.listening else {
+        return widgets::list(c, t, f, top, &[Row::new(l.pick(texts::installing::GETTING_READY)).icon(BLUE, Icon::Wlan).trail(Trail::None)]).bottom;
+    };
+    let at = texts::installing::listening_at(l, address);
+    let row = standing(l.pick(texts::installing::WAITING_WLAN), BLUE, Icon::Wlan, &at);
+    let mut y = widgets::list(c, t, f, top, &[row]).bottom;
+    if computer.away {
+        y = widgets::footnote(c, t, f, y, l.pick(said::COMPUTER_AWAY));
+    }
+    let y = widgets::section(c, t, f, y, l.pick(texts::installing::RUN_ON_COMPUTER));
+    let connect = format!("adb connect {address}");
+    let connected = (connect.as_str(), l.pick(texts::installing::WLAN_CONNECT_NOTE).into());
+    let y = match &computer.file {
+        Some(file) => {
+            let pull = format!("adb -s {address} pull {file}");
+            widgets::info_card(c, t, f, y, &[connected, (pull.as_str(), l.pick(said::PULL_NOTE).into())])
+        }
+        None => {
+            let serve = format!("adb -s {address} sideload <file>.tar");
+            let burst = ("adb kill-server; ADB_BURST_MODE=1 adb start-server", l.pick(texts::installing::BURST_NOTE).into());
+            widgets::info_card(c, t, f, y, &[burst, connected, (serve.as_str(), l.pick(said::SERVE_NOTE).into())])
+        }
+    };
+    widgets::footnote(c, t, f, y, l.pick(said::WLAN_UNENCRYPTED))
 }
 
 /// Tools for the experienced.
@@ -4254,7 +4352,7 @@ mod tests {
 
     fn job(restore: bool, checks: bool) -> BackupJob {
         let plan = vec![("boot".into(), 200), ("system".into(), 800)];
-        BackupJob { restore, place: Place::Storage, checks, plan, at: None, outcome: None, stopping: false }
+        BackupJob { restore, place: Place::Storage, checks, plan, at: None, outcome: None, stopping: false, computer: None }
     }
 
     fn at(item: usize, done: u64, of: u64, checking: bool) -> BackupAt {

@@ -82,6 +82,13 @@ pub struct State {
     pub missing: Vec<Missing>,
     /// The phone has a cache partition, which the wipe page then offers.
     pub cache_partition: bool,
+    /// The phone backs its data partition up whole, encrypted, with its key,
+    /// and the boot and system partitions with it; internal storage is in
+    /// it, and it is not opened to be backed up or restored.
+    pub data_whole: bool,
+    /// The device lets a computer on the WLAN take a backup and serve one
+    /// back.
+    pub computer_backup: bool,
     /// How many folders of its own the phone keeps logs in on the data
     /// partition, which erasing the logs takes in.
     pub phone_logs: usize,
@@ -115,6 +122,13 @@ pub struct State {
     pub backup: [bool; 5],
     /// Where a backup goes.
     pub backup_to: Place,
+    /// A backup goes to a computer on the WLAN instead, which takes it with
+    /// `adb pull`; chosen afresh each time, as the WLAN may not be there.
+    pub backup_computer: bool,
+    /// The modem's partitions go to the computer too, with the phone's IMEI
+    /// in them, which adb does not encrypt on its way: asked for each time,
+    /// whatever [`State::backup`] says of a backup that stays with the phone.
+    pub computer_modem: bool,
     pub compress: bool,
     pub verify: bool,
     /// What the backup made next is called, and what is noted of it; none
@@ -164,6 +178,9 @@ pub struct State {
     /// The last install on a phone without A/B slots was cut off before it
     /// ended: the home page says to install the package again.
     pub install_unfinished: bool,
+    /// The last restore on such a phone was: the home page says to restore
+    /// the backup again.
+    pub restore_unfinished: bool,
     /// Where the data partition stands, and what is typed at the screen
     /// lock its users' own files wait on.
     pub data: Data,
@@ -321,6 +338,8 @@ impl Default for State {
             sizes: Sizes::default(),
             missing: Vec::new(),
             cache_partition: false,
+            data_whole: false,
+            computer_backup: false,
             phone_logs: 0,
             pattern: Vec::new(),
             confirm: 0.0,
@@ -336,6 +355,8 @@ impl Default for State {
             mount_failure: None,
             backup: [true, true, false, false, true],
             backup_to: Place::Storage,
+            backup_computer: false,
+            computer_modem: false,
             compress: false,
             verify: true,
             backup_name: None,
@@ -356,6 +377,7 @@ impl Default for State {
             system_notice: None,
             kernel_way_back: None,
             install_unfinished: false,
+            restore_unfinished: false,
             data: Data::Closed,
             code: String::new(),
             turned_down: None,
@@ -523,6 +545,21 @@ impl State {
     /// Whether a network is joined and has given an address.
     pub fn online(&self) -> bool {
         matches!(&self.wlan, Some(Wlan { joined: Some(j), .. }) if matches!(j.stage, Joining::Connected(_)))
+    }
+
+    /// Whether the backup being chosen from is one a computer on the WLAN
+    /// serves, which waits for what of it to restore.
+    pub fn from_computer(&self) -> bool {
+        self.backup_job.as_ref().is_some_and(|job| job.restore && job.computer.is_some() && job.outcome.is_none())
+    }
+
+    /// The parts the backup made next takes, to where it goes.
+    pub fn backup_parts(&self) -> [bool; 5] {
+        let mut parts = self.backup;
+        if self.backup_computer {
+            parts[super::backup::MODEM_PART] = self.computer_modem;
+        }
+        parts
     }
 
     /// The phone's address on the WLAN, once it has one.

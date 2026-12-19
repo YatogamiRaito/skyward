@@ -265,7 +265,7 @@ impl App {
 
     /// Which home sidebar item corresponds to the currently active detail tree.
     pub(super) fn sidebar_active(&self) -> Option<Screen> {
-        let restore = self.state.restore.is_some();
+        let restore = self.state.restore.is_some() || self.state.from_computer();
         if let Some((Screen::Search, ..)) = self.stack.get(1) {
             return split::sidebar_section(self.screen(), restore);
         }

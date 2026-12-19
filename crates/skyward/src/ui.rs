@@ -232,23 +232,72 @@ fn cache_mounted() -> Result<Option<&'static Path>> {
     Ok(Some(cache))
 }
 
-/// Whether the last install on a phone without A/B slots was cut off
-/// before it ended, by the mark it leaves in the cache partition; see
-/// [`skyward_install::unfinished`]. A reason it cannot be told goes to the
-/// kernel log.
-fn install_unfinished() -> bool {
+/// Keep what the kernel kept of the starts before this one on the cache
+/// partition, where it outlives the phone being switched off and a factory
+/// reset; see [`crate::laststart`]. The partition is mounted writable for
+/// it alone. What fails goes to the kernel log: the recovery starts all the
+/// same.
+fn keep_last_start() {
+    let kept = (|| -> Result<bool> {
+        if skyward_block::guard::writes_allowed("keeping the last start's log").is_err() {
+            return Ok(false);
+        }
+        let mut records = vec![("last_kmsg".to_string(), fs::read("/proc/last_kmsg").unwrap_or_default())];
+        for path in kept_records()? {
+            let name = path.file_name().context("a record has a name")?.to_string_lossy().into_owned();
+            records.push((format!("{KEPT_RECORDS}/{name}"), fs::read(&path).with_context(|| format!("read {}", path.display()))?));
+        }
+        let text = crate::laststart::text(&records);
+        if text.is_empty() || wipe::cache()?.is_none() {
+            return Ok(false);
+        }
+        skyward_install::cache_writable()?;
+        let cache = Path::new(skyward_install::CACHE_POINT);
+        let kept = crate::laststart::keep(cache, &text);
+        let closed = mount::remount_writable(cache, false);
+        let kept = kept?;
+        closed?;
+        Ok(kept)
+    })();
+    let _ = match kept {
+        Ok(true) => skyward_sys::kmsg("the log of the last start is kept on the cache partition"),
+        Ok(false) => Ok(()),
+        Err(e) => skyward_sys::kmsg(&format!("the log of the last start is not kept: {e:#}")),
+    };
+}
+
+/// The records of earlier starts kept on the cache partition, the newest
+/// first; none on a phone that keeps none, or whose partition does not
+/// mount.
+fn earlier_starts(cfg: &DeviceConfig) -> Vec<PathBuf> {
+    if !cfg.keep_last_start {
+        return Vec::new();
+    }
     match cache_mounted() {
-        Ok(Some(cache)) => match skyward_install::unfinished::found(cache) {
-            Some(mark) => {
-                let _ = skyward_sys::kmsg(&format!("the last install did not finish: {}", mark.trim().replace('\n', ", ")));
-                true
-            }
-            None => false,
-        },
-        Ok(None) => false,
+        Ok(Some(cache)) => crate::laststart::kept(cache),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether the last install, and the last restore, on a phone without A/B
+/// slots were cut off before they ended, by the marks they leave in the
+/// cache partition; see [`skyward_install::unfinished`]. A reason it cannot
+/// be told goes to the kernel log.
+fn unfinished() -> (bool, bool) {
+    use skyward_install::unfinished::{found, MARK, RESTORE_MARK};
+    let cut_off = |cache: &Path, mark: &str, what: &str| match found(cache, mark) {
+        Some(says) => {
+            let _ = skyward_sys::kmsg(&format!("the last {what} did not finish: {}", says.trim().replace('\n', ", ")));
+            true
+        }
+        None => false,
+    };
+    match cache_mounted() {
+        Ok(Some(cache)) => (cut_off(cache, MARK, "install"), cut_off(cache, RESTORE_MARK, "restore")),
+        Ok(None) => (false, false),
         Err(e) => {
-            let _ = skyward_sys::kmsg(&format!("whether the last install finished is not known: {e:#}"));
-            false
+            let _ = skyward_sys::kmsg(&format!("whether the last install and restore finished is not known: {e:#}"));
+            (false, false)
         }
     }
 }
@@ -468,10 +517,11 @@ const KEPT_RECORDS: &str = "pstore";
 
 /// Which of the logs that are not always there the phone has now: the
 /// programs' own while logd runs for logcat to read, and the records the
-/// kernel kept across the last restart.
-fn log_sources() -> Result<LogSources> {
+/// kernel kept across the last restart, with those of `earlier` starts the
+/// recovery kept.
+fn log_sources(earlier: &[PathBuf]) -> Result<LogSources> {
     let system = skyward_sys::prop("init.svc.logd").as_deref() == Some("running") && Path::new(LOGCAT).exists();
-    Ok(LogSources { system, kept: kept_records()?.len() })
+    Ok(LogSources { system, kept: kept_records()?.len() + earlier.len() })
 }
 
 /// The records the kernel kept across the last restart, pstore mounted
@@ -503,10 +553,11 @@ fn logcat() -> Result<Vec<u8>> {
 /// were saved in the zone the settings chose: the recovery's own, with
 /// what update_engine wrote while it last installed an update and what the
 /// last install script wrote; the kernel's; what the phone's own programs
-/// logged; and the records the kernel kept across the last restart. With
+/// logged; and the records the kernel kept across the last restart, with
+/// those of `earlier` starts the recovery kept ([`earlier_starts`]). With
 /// them goes `device`, what is known of the phone. Each file is owned as a
 /// copy into the folder would be. Gives the folder.
-fn export_logs(logs: &[Log], device: &str, into: &Path, zone: &TimeZone) -> Result<PathBuf> {
+fn export_logs(logs: &[Log], earlier: &[PathBuf], device: &str, into: &Path, zone: &TimeZone) -> Result<PathBuf> {
     let there = into.ancestors().find(|p| p.exists()).context("the root is always there")?;
     let ownership = ownership(there)?;
     let folder = into.join(skyward_ui::fmt::stamp(unix_now()?, zone));
@@ -538,13 +589,20 @@ fn export_logs(logs: &[Log], device: &str, into: &Path, zone: &TimeZone) -> Resu
             Log::System => save(Path::new("logcat.log"), &logcat()?)?,
             Log::LastStart => {
                 let records = kept_records()?;
-                if !records.is_empty() {
+                if !records.is_empty() || !earlier.is_empty() {
                     skyward_files::make_folders(&folder.join(KEPT_RECORDS), ownership)?;
                 }
                 for record in records {
                     let name = record.file_name().context("a record has a name")?;
                     let kept = fs::read(&record).with_context(|| format!("read {}", record.display()))?;
                     save(&Path::new(KEPT_RECORDS).join(name), &kept)?;
+                }
+                for record in earlier {
+                    // One that does not read leaves the others to be had.
+                    match crate::laststart::read(record) {
+                        Ok((name, kept)) => save(&Path::new(KEPT_RECORDS).join(name), &kept)?,
+                        Err(e) => skyward_sys::kmsg(&format!("a log of an earlier start does not read: {e:#}"))?,
+                    }
                 }
             }
         }
@@ -713,6 +771,7 @@ fn backup_end(end: backup::End) -> BackupEnd {
             backup::Refusal::Held(name) => BackupRefusal::Held(name),
             backup::Refusal::OlderAndroid { was, now } => BackupRefusal::OlderAndroid { was, now },
             backup::Refusal::LowCharge(low) => BackupRefusal::LowCharge { level: low.level, charging: low.charging },
+            backup::Refusal::Changed(what) => BackupRefusal::Changed(what),
         }),
         backup::End::Failed(why) => BackupEnd::Failed(why),
     }
@@ -1503,6 +1562,11 @@ struct Pages<'a> {
     relabeler: Option<filework::Worker>,
     /// Backing up or restoring under way.
     backuper: Option<backup::Worker>,
+    /// What is under way puts a data partition back whole, with /metadata;
+    /// and once it has begun writing, /metadata stays as the backup holds
+    /// it until the phone restarts: no settings go into it.
+    restores_whole: bool,
+    metadata_restored: bool,
     /// An update's merge followed: one the recovery found under way, which
     /// the kernel took up again as the snapshots were mapped, or one started
     /// on the update page.
@@ -1673,10 +1737,14 @@ impl<'a> Pages<'a> {
         if info.slot.is_some() {
             app.set_boot_slots(read_slots());
         }
+        // Before anything else mounts the cache partition, or restarts.
+        if cfg.keep_last_start {
+            keep_last_start();
+        }
         // And, on a phone without slots, of a kernel update to take back.
         if !cfg.device.ab {
             app.set_kernel_way_back(kernel_way_back());
-            app.set_install_unfinished(install_unfinished());
+            app.set_unfinished(unfinished());
         }
         app.set_asked(asked(&request));
         let screen = Canvas::new(w, h);
@@ -1716,6 +1784,8 @@ impl<'a> Pages<'a> {
             }
         };
         app.state.phone_logs = cfg.wipe.logs.len();
+        app.state.data_whole = cfg.backup.data_whole;
+        app.state.computer_backup = cfg.backup.computer;
         // Skyward lives in a recovery partition of each slot where the phone
         // has them, and the install page then offers to keep it there. Such a
         // phone holds a second system where it also has boot and init_boot
@@ -1794,6 +1864,8 @@ impl<'a> Pages<'a> {
             worker: None,
             relabeler: None,
             backuper: None,
+            restores_whole: false,
+            metadata_restored: false,
             merger: None,
             systems_worker,
             switch_asked: false,
@@ -2324,7 +2396,7 @@ impl Pages<'_> {
             // A kernel put back, or another written, changes what can be taken back.
             if finished && !self.cfg.device.ab {
                 self.app.set_kernel_way_back(kernel_way_back());
-                self.app.set_install_unfinished(install_unfinished());
+                self.app.set_unfinished(unfinished());
             }
             match &ev {
                 // Rescue's own erasing tells rescue how it went once it
@@ -2566,8 +2638,16 @@ impl Pages<'_> {
         let mut backed = false;
         for ev in told {
             match ev {
+                backup::Event::Listening { address, file } => self.app.backup_listening(address, file),
+                backup::Event::Pair { fingerprint, name } => self.app.backup_pair(fingerprint, name, now),
+                backup::Event::AtWork => self.app.backup_computer(false, now),
+                backup::Event::Away => self.app.backup_computer(true, now),
+                backup::Event::Found(manifest) => self.app.backup_found(held(&manifest), now),
                 backup::Event::Plan(plan) => self.app.backup_plan(plan),
-                backup::Event::At { item, done, of, checking } => self.app.backup_at(BackupAt { item, done, of, checking }),
+                backup::Event::At { item, done, of, checking } => {
+                    self.metadata_restored |= self.restores_whole && !checking;
+                    self.app.backup_at(BackupAt { item, done, of, checking });
+                }
                 backup::Event::Ended(end) => {
                     self.app.backup_ended(backup_end(end), now);
                     backed = true;
@@ -2576,6 +2656,12 @@ impl Pages<'_> {
         }
         if backed {
             self.backuper = None;
+            self.restores_whole = false;
+            // A restore may have written another kernel, or left its mark.
+            if !self.cfg.device.ab && self.app.state.backup_job.as_ref().is_some_and(|job| job.restore) {
+                self.app.set_kernel_way_back(kernel_way_back());
+                self.app.set_unfinished(unfinished());
+            }
         }
     }
 
@@ -2668,6 +2754,9 @@ impl Pages<'_> {
             // joined.
             if let Some(w) = said.wlan {
                 let effects = self.app.set_wlan(w, now);
+                if let Some(backuper) = &self.backuper {
+                    backuper.moved(self.app.state.wlan_address());
+                }
                 self.carry_out(effects, now)?;
             }
             if let Some(t) = said.traffic {
@@ -2705,6 +2794,7 @@ impl Pages<'_> {
             || self.merger.is_some()
             || self.eraser.is_some()
             || self.backuper.is_some()
+            || self.metadata_restored
             || self.part_worker.is_some()
             || self.systems_worker.as_ref().is_some_and(systems::Worker::busy);
         if metadata_busy {
@@ -3087,6 +3177,8 @@ impl Pages<'_> {
             Effect::Pair(allow) => {
                 if let Some(installer) = &self.installer {
                     installer.pair(allow);
+                } else if let Some(backuper) = &self.backuper {
+                    backuper.pair(allow);
                 }
             }
             Effect::InstallFile(place, path) => {
@@ -3161,7 +3253,13 @@ impl Pages<'_> {
             Effect::ReadFilesystems => self.app.set_filesystems(read_filesystems().map_err(|e| format!("{e:#}"))),
             Effect::Filesystem { name, action } => self.filesystem(&name, action, now)?,
             Effect::Backup { parts, place, compress, verify, name, note } => self.back_up(parts, place, compress, verify, (name, note), now)?,
+            Effect::BackupToComputer { parts, address, compress, name, note } => self.back_up_to_computer(parts, address, compress, (name, note), now)?,
             Effect::Restore { place, name, parts } => self.restore(place, &name, parts, now)?,
+            Effect::RestoreFromComputer(address) => self.restore_from_computer(address, now)?,
+            Effect::RestoreChosen(parts) => {
+                self.restores_whole = self.cfg.backup.data_whole && parts[skyward_ui::app::DATA_PART];
+                self.backuper.as_ref().context("no computer serves a backup")?.choose(parts);
+            }
             Effect::FindBackups { storage, usb } => find_backups(&mut self.app, storage, usb, now),
             Effect::DeleteBackup { place, name } => {
                 let deleted = delete_backup(place, &backups_in(place).join(&name)).map_err(|e| format!("{e:#}"));
@@ -3230,14 +3328,14 @@ impl Pages<'_> {
                     false => PathBuf::from(TMP_LOGS),
                 };
                 let device = self.info.report(&skyward_info::reported_props());
-                match export_logs(&logs, &device, &into, self.app.state.zone()) {
+                match export_logs(&logs, &earlier_starts(self.cfg), &device, &into, self.app.state.zone()) {
                     Ok(folder) => self.app.report(&skyward_ui::fmt::exported(self.app.state.lang, &folder.display().to_string()), now),
                     Err(e) => self.app.report(&skyward_ui::fmt::export_failed(self.app.state.lang, &format!("{e:#}")), now),
                 }
             }
             // Logs that cannot be looked for are not offered, and the
             // kernel log says why.
-            Effect::ReadLogSources => match log_sources() {
+            Effect::ReadLogSources => match log_sources(&earlier_starts(self.cfg)) {
                 Ok(sources) => self.app.set_log_sources(sources),
                 Err(e) => {
                     skyward_sys::kmsg(&format!("the logs the phone has besides its own and the kernel's were not found: {e:#}"))?;
@@ -3626,28 +3724,52 @@ impl Pages<'_> {
                 return Ok(());
             }
         };
+        let remount = (place == Place::UsbDrive).then(|| PathBuf::from(USB_DRIVE));
+        let task = backup::BackupTask { into, ownership, verify, remount, ..self.backup_task(parts, compress, called)? };
+        self.backuper = Some(backup::Worker::start(backup::Task::Backup(task))?);
+        self.app.backup_started(false, place, verify);
+        Ok(())
+    }
+
+    /// Back the parts chosen up to a computer on the WLAN, which takes them
+    /// as one file from the phone at `address`.
+    fn back_up_to_computer(&mut self, parts: [bool; 5], address: std::net::Ipv4Addr, compress: bool, called: (Option<String>, Option<String>), now: u64) -> Result<()> {
+        ensure!(self.backuper.is_none(), "a backup or restore is under way already");
+        if self.installer.is_some() {
+            self.app.report(self.app.state.lang.pick(INSTALL_UNFINISHED), now);
+            return Ok(());
+        }
+        let task = self.backup_task(parts, compress, called)?;
+        self.backuper = Some(backup::Worker::to_computer(task, (address, skyward_install::net::PORT).into())?);
+        self.app.backup_started_with_computer(false);
+        Ok(())
+    }
+
+    /// A backup of the parts chosen, made now, with no place to go yet.
+    fn backup_task(&self, parts: [bool; 5], compress: bool, called: (Option<String>, Option<String>)) -> Result<backup::BackupTask> {
         let made = unix_now()?;
         let (name, note) = called;
-        let task = backup::BackupTask {
+        Ok(backup::BackupTask {
             parts,
             stamp: skyward_ui::fmt::stamp(made, self.app.state.zone()),
             name,
             note,
-            into,
-            ownership,
+            into: PathBuf::new(),
+            ownership: Ownership::Kept,
             compress,
-            verify,
-            remount: (place == Place::UsbDrive).then(|| PathBuf::from(USB_DRIVE)),
+            verify: false,
+            remount: None,
             made,
             device: self.cfg.device.codename.clone(),
             system: self.info.os_version.clone(),
             android: self.info.android.clone(),
             efs: self.cfg.backup.efs.clone(),
             skipped: self.cfg.backup.data_skipped.clone(),
-        };
-        self.backuper = Some(backup::Worker::start(backup::Task::Backup(task))?);
-        self.app.backup_started(false, place, verify);
-        Ok(())
+            system_images: self.cfg.backup.system_images.clone(),
+            data_whole: self.cfg.backup.data_whole,
+            data_whole_keys: self.cfg.backup.data_whole_keys.clone(),
+            phone: backup::Phone::read(),
+        })
     }
 
     /// Restore the parts chosen of the backup `name` in `place`. An install
@@ -3658,17 +3780,40 @@ impl Pages<'_> {
             self.app.report(self.app.state.lang.pick(INSTALL_UNFINISHED), now);
             return Ok(());
         }
-        let task = backup::RestoreTask {
-            folder: backups_in(place).join(name),
+        let task = self.restore_task(backups_in(place).join(name), parts);
+        self.restores_whole = self.cfg.backup.data_whole && parts[skyward_ui::app::DATA_PART];
+        self.backuper = Some(backup::Worker::start(backup::Task::Restore(task))?);
+        self.app.backup_started(true, place, true);
+        Ok(())
+    }
+
+    /// Restore the backup a computer on the WLAN serves the phone at
+    /// `address`, once what of it to restore is chosen.
+    fn restore_from_computer(&mut self, address: std::net::Ipv4Addr, now: u64) -> Result<()> {
+        ensure!(self.backuper.is_none(), "a backup or restore is under way already");
+        if self.installer.is_some() {
+            self.app.report(self.app.state.lang.pick(INSTALL_UNFINISHED), now);
+            return Ok(());
+        }
+        let task = self.restore_task(PathBuf::new(), [false; 5]);
+        self.backuper = Some(backup::Worker::from_computer(task, (address, skyward_install::net::PORT).into())?);
+        self.app.backup_started_with_computer(true);
+        Ok(())
+    }
+
+    /// A restore of these parts of the backup in `folder`.
+    fn restore_task(&self, folder: PathBuf, parts: [bool; 5]) -> backup::RestoreTask {
+        backup::RestoreTask {
+            folder,
             parts,
             device: self.cfg.device.codename.clone(),
             android: self.info.android.clone(),
             skipped: self.cfg.backup.data_skipped.clone(),
+            system_images: self.cfg.backup.system_images.clone(),
+            data_whole: self.cfg.backup.data_whole,
+            phone: backup::Phone::read(),
             detach: detach(self.programs.to_vec()),
-        };
-        self.backuper = Some(backup::Worker::start(backup::Task::Restore(task))?);
-        self.app.backup_started(true, place, true);
-        Ok(())
+        }
     }
 
     /// Ask the update server for the newest system. What the installed
@@ -3792,13 +3937,13 @@ mod tests {
     #[test]
     fn on_the_phone_an_export_holds_the_logs_chosen_and_what_is_known_of_the_phone() {
         let into = Path::new(skyward_sys::RUN).join(format!("logs-test-{}", std::process::id()));
-        let sources = log_sources().unwrap();
+        let sources = log_sources(&[]).unwrap();
         assert!(sources.system, "logd runs beside the recovery");
         let device = skyward_info::DeviceInfo::of_config(&DeviceConfig::load("/skyward/device.toml").unwrap(), None).report(&skyward_info::reported_props());
         assert!(device.contains("[init.svc.logd]: [running]"), "the services init runs are told: {device}");
         assert!(!device.contains(&skyward_sys::prop("ro.serialno").unwrap()), "and nothing that tells this phone from another");
 
-        let all = export_logs(&LOGS, &device, &into.join("all"), &TimeZone::UTC).unwrap();
+        let all = export_logs(&LOGS, &[], &device, &into.join("all"), &TimeZone::UTC).unwrap();
         assert_eq!(fs::read_to_string(all.join("device.txt")).unwrap(), device);
         assert!(!fs::read(all.join("recovery.log")).unwrap().is_empty());
         assert!(!fs::read(all.join("kernel.log")).unwrap().is_empty());
@@ -3809,7 +3954,7 @@ mod tests {
             kept => assert_eq!(names_in(&all.join(KEPT_RECORDS)).len(), kept),
         }
 
-        let one = export_logs(&[Log::Kernel], &device, &into.join("one"), &TimeZone::UTC).unwrap();
+        let one = export_logs(&[Log::Kernel], &[], &device, &into.join("one"), &TimeZone::UTC).unwrap();
         assert_eq!(names_in(&one), ["device.txt", "kernel.log"], "only what is chosen, with the phone's details");
         fs::remove_dir_all(&into).unwrap();
     }

@@ -302,6 +302,7 @@ pub fn backup_refusal(l: Lang, r: &BackupRefusal, restore: bool) -> String {
         BackupRefusal::Held(name) => refused::held(l, name),
         BackupRefusal::OlderAndroid { was, now } => refused::older_android(l, was, now),
         BackupRefusal::LowCharge { level, charging } => low_charge(l, *level, *charging),
+        BackupRefusal::Changed(what) => refused::changed(l, what),
     }
 }
 
@@ -1503,6 +1504,16 @@ mod tests {
             parts(Lang::En, &[true, true, true, true, true]),
             "Boot partitions, system partitions, data partition, internal storage, modem and EFS"
         );
+    }
+
+    #[test]
+    fn a_data_partition_backed_up_whole_is_said_not_to_go_back_once_its_keys_changed() {
+        let changed = BackupRefusal::Changed("keydata".into());
+        assert_eq!(
+            backup_refusal(Lang::En, &changed, true),
+            "This backup's data partition opens only on this phone as it was then, and keydata has changed since. Nothing was written."
+        );
+        assert!(backup_refusal(Lang::Tr, &changed, true).contains("keydata o zamandan beri değişti"));
     }
 
     #[test]
