@@ -209,6 +209,7 @@ mod tests {
             name: Some("önce".into()),
             note: None,
             whole: None,
+            phone: None,
             items,
         };
         manifest.write(shelf).unwrap();

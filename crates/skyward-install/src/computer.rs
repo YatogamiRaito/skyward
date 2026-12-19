@@ -1,15 +1,16 @@
-//! A backup a computer keeps, over the WLAN: the phone listens as it does
-//! for `adb sideload`, lets in only a computer whose key the screen allows,
-//! and gives the backup to `adb pull` as one file, made as it is sent. The
-//! same file goes back with `adb sideload`, read where it lies
-//! ([`crate::served`]).
+//! A backup a computer keeps, over the cable or the WLAN: the phone waits as
+//! it does for `adb sideload`, lets in over the WLAN only a computer whose
+//! key the screen allows, and gives the backup to `adb pull` as one file,
+//! made as it is sent. The same file goes back with `adb sideload`, read
+//! where it lies ([`crate::served`]).
 //!
 //! The backup is made on one thread and sent on another: what is made goes
 //! between them a piece at a time, so that no more than [`AHEAD`] waits in
 //! memory, and neither side ever takes the other's stopping for the end of
 //! the backup.
 
-use crate::adb::{self, Connection, Gate, Offer, Service};
+use crate::adb::{self, Connection, Gate, Link, Offer, Service};
+use crate::cable::Cable;
 use crate::net::{self, Network};
 use crate::pull::{self, Folder};
 use crate::served::Again;
@@ -35,8 +36,58 @@ const PIECES: usize = 16;
 /// The most of a backup that waits in memory to be sent.
 pub const AHEAD: usize = PIECE * PIECES;
 
-/// Who is let in to take a backup or to serve one: only a computer whose
-/// key the screen allowed since the recovery started, or allows now.
+/// What a computer is waited for on, for it to take a backup or to serve
+/// one: the WLAN, or the cable.
+pub trait Line: Link + Send + 'static {
+    /// How it is told of.
+    const ON: &'static str;
+    /// Whether a computer has to prove who it is, the screen allowing it:
+    /// over the WLAN anyone may ask, and the cable is in the hands of who
+    /// holds the phone.
+    const GUARDED: bool;
+    /// How many blocks of a file the computer serves are asked for ahead.
+    const AHEAD: usize;
+    /// Wait for a command to be run on the computer, for `wait` at most.
+    fn wait_for_command(&mut self, wait: Duration);
+    /// The command is under way.
+    fn at_work(&mut self);
+    /// Let the computer go, what comes next being a connection of its own.
+    fn hang_up(&mut self);
+}
+
+impl Line for Network {
+    const ON: &'static str = "the WLAN";
+    const GUARDED: bool = true;
+    const AHEAD: usize = adb::NETWORK_AHEAD;
+    fn wait_for_command(&mut self, wait: Duration) {
+        Network::wait_for_command(self, wait);
+    }
+    fn at_work(&mut self) {
+        Network::at_work(self);
+    }
+    fn hang_up(&mut self) {
+        Network::hang_up(self);
+    }
+}
+
+impl Line for Cable {
+    const ON: &'static str = "the cable";
+    const GUARDED: bool = false;
+    const AHEAD: usize = adb::AHEAD;
+    fn wait_for_command(&mut self, wait: Duration) {
+        Cable::wait_for_command(self, wait);
+    }
+    fn at_work(&mut self) {
+        Cable::at_work(self);
+    }
+    fn hang_up(&mut self) {
+        Cable::hang_up(self);
+    }
+}
+
+/// Who is let in to take a backup or to serve one: over the WLAN, only a
+/// computer whose key the screen allowed since the recovery started, or
+/// allows now.
 #[derive(Clone)]
 pub struct Door {
     /// What the phone says it is.
@@ -78,12 +129,25 @@ impl Door {
             net = net.following(Box::new(move |at| moves(at)));
         }
         net.wait_for_command(WAIT);
-        Ok(self.guard(net))
+        Ok(self.connect(net))
     }
 
-    fn guard(&self, net: Network) -> Connection<Network> {
+    /// Offer adb on the phone's USB port, for a command to be run on the
+    /// computer at the other end of the cable.
+    pub fn plug(&self) -> Result<Connection<Cable>> {
+        let stopped = self.stopped.clone();
+        Ok(self.connect(Cable::open(WAIT, move || stopped())?))
+    }
+
+    /// The connection of a computer that comes on `line`.
+    pub fn connect<L: Line>(&self, line: L) -> Connection<L> {
+        let conn = Connection::new(line, self.banner.clone());
+        if L::GUARDED { conn.guarded(self.gate()) } else { conn }
+    }
+
+    fn gate(&self) -> Gate {
         let (door, started) = (self.clone(), Instant::now());
-        let gate = Gate::new(net::allowed(), move |key| {
+        Gate::new(net::allowed(), move |key| {
             let _ = skyward_sys::kmsg(&format!("backup: a computer asks to be let in with key {}", key.fingerprint()));
             let Ok(answers) = door.answers.lock() else { return false };
             // An answer to a computer that asked before is none to this one.
@@ -92,13 +156,12 @@ impl Door {
             let allow = net::answer(&answers, &*door.stopped, started + WAIT);
             let _ = skyward_sys::kmsg(&format!("backup: key {} {}", key.fingerprint(), if allow { "allowed" } else { "refused" }));
             allow
-        });
-        Connection::new(net, self.banner.clone()).guarded(gate)
+        })
     }
 
     /// Wait for the computer to serve a file with `adb sideload`.
-    pub fn offered(&self, conn: &mut Connection<Network>) -> Result<Offer, adb::Error> {
-        conn.try_asking(adb::NETWORK_AHEAD, false);
+    pub fn offered<L: Line>(&self, conn: &mut Connection<L>) -> Result<Offer, adb::Error> {
+        conn.try_asking(L::AHEAD, false);
         let offer = conn.accept();
         keep_allowed(conn);
         let offer = offer?;
@@ -110,13 +173,13 @@ impl Door {
     /// for [`WAIT`], and where `go_on` says so, as it does once the phone
     /// is being written, for however long it takes. `away` is told as the
     /// computer is waited for, and as it is back.
-    pub fn again(self, go_on: impl Fn() -> bool + Send + 'static, away: impl Fn(bool) + Send + 'static) -> Again<Network> {
-        Box::new(move |mut net| loop {
+    pub fn again<L: Line>(self, go_on: impl Fn() -> bool + Send + 'static, away: impl Fn(bool) + Send + 'static) -> Again<L> {
+        Box::new(move |mut line| loop {
             away(true);
             // The computer comes back on a connection of its own.
-            net.hang_up();
-            net.wait_for_command(WAIT);
-            let mut conn = self.guard(net);
+            line.hang_up();
+            line.wait_for_command(WAIT);
+            let mut conn = self.connect(line);
             match self.offered(&mut conn) {
                 Ok(offer) => {
                     away(false);
@@ -129,13 +192,13 @@ impl Door {
                     std::thread::sleep(Duration::from_millis(200));
                 }
             }
-            net = conn.into_link();
+            line = conn.into_link();
         })
     }
 }
 
 /// Keep the computers let in on `conn` as let in until the recovery ends.
-fn keep_allowed(conn: &Connection<Network>) {
+fn keep_allowed<L: Line>(conn: &Connection<L>) {
     if let Some(gate) = conn.gate() {
         net::allow(&gate.allowed);
     }
@@ -243,10 +306,10 @@ impl Folder for Taking {
 /// The end the backup is made into goes to `asked` once the computer asks
 /// for it. An error is the computer going away, the backup not being made
 /// to its end, or the waiting being stopped.
-pub fn serve_backup(conn: &mut Connection<Network>, file: &str, made: u32, asked: SyncSender<Sent>) -> Result<()> {
+pub fn serve_backup<L: Line>(conn: &mut Connection<L>, file: &str, made: u32, asked: SyncSender<Sent>) -> Result<()> {
     let mut taking = Taking { file: file.into(), made, asked: Some(asked), taken: false };
     loop {
-        let (service, opened) = conn.accept_service().map_err(|e| anyhow!(e).context("wait for adb pull on the WLAN"))?;
+        let (service, opened) = conn.accept_service().map_err(|e| anyhow!(e).context(format!("wait for adb pull on {}", L::ON)))?;
         keep_allowed(conn);
         if service != Service::Sync {
             let _ = skyward_sys::kmsg(&format!("backup: refused {service:?}"));
@@ -295,10 +358,214 @@ pub fn asking() -> (SyncSender<Sent>, Receiver<Sent>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adb::{Header, Packet, HEADER_LEN};
+    use crate::cable::tests::Wire;
+    use std::collections::VecDeque;
     use std::thread;
 
     fn bytes(n: usize) -> Vec<u8> {
         (0..n).map(|i| (i % 251) as u8 ^ (i / 4099) as u8).collect()
+    }
+
+    /// The computer's adb over the cable, as much of it as is tried here.
+    struct Host {
+        link: crate::cable::tests::Computer,
+    }
+
+    impl Host {
+        const MINE: u32 = 7;
+
+        fn say(&mut self, p: Packet) -> io::Result<()> {
+            self.link.write_all(&p.header(adb::VERSION))?;
+            self.link.write_all(&p.payload)
+        }
+
+        fn hear(&mut self) -> io::Result<(Header, Vec<u8>)> {
+            let mut head = [0u8; HEADER_LEN];
+            self.link.read_exact(&mut head)?;
+            let head = Header::parse(&head).unwrap();
+            let mut said = vec![0u8; head.len as usize];
+            self.link.read_exact(&mut said)?;
+            Ok((head, said))
+        }
+
+        /// Connect to the phone found on `wire` after its port's `turn`, and
+        /// open `service` there: gives the phone's end of the stream.
+        fn open(wire: &Arc<Wire>, turn: usize, service: &str) -> io::Result<(Host, u32)> {
+            let mut host = Host { link: wire.connect(turn) };
+            host.say(Packet::new(adb::CNXN, adb::VERSION, 1 << 20, b"host::".to_vec()))?;
+            let (head, banner) = host.hear()?;
+            assert_eq!(head.command, adb::CNXN, "no key is asked for on the cable");
+            assert!(banner.starts_with(b"recovery::"), "{}", String::from_utf8_lossy(&banner));
+            host.say(Packet::new(adb::OPEN, Host::MINE, 0, format!("{service}\0").into_bytes()))?;
+            let (head, _) = host.hear()?;
+            assert_eq!(head.command, adb::OKAY);
+            Ok((host, head.arg0))
+        }
+
+        /// `adb pull` of `path`, until `most` bytes of it have come.
+        fn pull(&mut self, phone: u32, path: &str, most: usize) -> io::Result<Vec<u8>> {
+            let mut ask = b"RECV".to_vec();
+            ask.extend((path.len() as u32).to_le_bytes());
+            ask.extend(path.bytes());
+            self.say(Packet::new(adb::WRTE, Host::MINE, phone, ask))?;
+            let (mut said, mut file) = (Vec::new(), Vec::new());
+            loop {
+                let (head, data) = self.hear()?;
+                if head.command != adb::WRTE {
+                    continue;
+                }
+                self.say(Packet::new(adb::OKAY, Host::MINE, phone, []))?;
+                said.extend(data);
+                while said.len() >= 8 {
+                    let len = u32::from_le_bytes(said[4..8].try_into().unwrap()) as usize;
+                    match &said[..4] {
+                        b"DONE" => {
+                            self.say(Packet::new(adb::WRTE, Host::MINE, phone, b"QUIT\0\0\0\0".to_vec()))?;
+                            return Ok(file);
+                        }
+                        b"DATA" if said.len() >= 8 + len => {
+                            file.extend_from_slice(&said[8..8 + len]);
+                            said.drain(..8 + len);
+                        }
+                        b"DATA" => break,
+                        _ => return Err(io::Error::other(String::from_utf8_lossy(&said[8..]).into_owned())),
+                    }
+                }
+                if file.len() >= most {
+                    return Ok(file);
+                }
+            }
+        }
+
+        /// `adb sideload` of `file`, until the phone says it is done, which
+        /// it gives as it was told, or `most` blocks have gone.
+        fn serve(&mut self, phone: u32, file: &[u8], most: usize) -> io::Result<Vec<u8>> {
+            let (mut asked, mut sending, mut sent) = (VecDeque::new(), false, 0);
+            loop {
+                if !sending && let Some(index) = asked.pop_front() {
+                    if sent == most {
+                        return Ok(Vec::new());
+                    }
+                    let from: usize = index * BLOCK;
+                    self.say(Packet::new(adb::WRTE, Host::MINE, phone, file[from..(from + BLOCK).min(file.len())].to_vec()))?;
+                    (sending, sent) = (true, sent + 1);
+                }
+                let (head, said) = self.hear()?;
+                match head.command {
+                    adb::OKAY => sending = false,
+                    adb::WRTE => {
+                        self.say(Packet::new(adb::OKAY, Host::MINE, phone, []))?;
+                        if said == adb::DONE || said == adb::FAILED {
+                            return Ok(said);
+                        }
+                        asked.extend(said.chunks(8).map(|n| std::str::from_utf8(n).unwrap().parse::<usize>().unwrap()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    const BLOCK: usize = 65536;
+    const LONG: Duration = Duration::from_secs(20);
+
+    fn unguarded() -> Door {
+        let (_, answers) = mpsc::channel();
+        Door::new(b"recovery::ro.product.name=r8q;".to_vec(), || false, |_, _| panic!("no computer asks on the cable"), answers)
+    }
+
+    #[test]
+    fn over_the_cable_a_computer_that_looked_and_went_takes_the_whole_backup_when_it_comes_back() {
+        let wire = Wire::plugged();
+        let mut conn = unguarded().connect(wire.cable(LONG, LONG, || false));
+        let held = bytes(5 * PIECE + 12_345);
+        let path = format!("{FOLDER}/a.tar");
+        let computer = {
+            let wire = wire.clone();
+            thread::spawn(move || {
+                // Connected, and its adb started over before it asked.
+                drop(Host::open(&wire, 0, "sync:").unwrap());
+                let (mut host, phone) = Host::open(&wire, 0, "sync:").unwrap();
+                host.pull(phone, &path, usize::MAX).unwrap()
+            })
+        };
+        let (asked, asks) = asking();
+        let server = thread::spawn(move || serve_backup(&mut conn, "a.tar", 1, asked));
+        let mut sent = super::asked(&asks, &|| false).unwrap().unwrap();
+        sent.write_all(&held).unwrap();
+        sent.end().unwrap();
+        server.join().unwrap().unwrap();
+        assert!(computer.join().unwrap() == held);
+    }
+
+    #[test]
+    fn over_the_cable_a_computer_that_stops_in_the_middle_leaves_no_backup_taken_to_be_whole() {
+        let wire = Wire::plugged();
+        let mut conn = unguarded().connect(wire.cable(LONG, Duration::from_millis(300), || false));
+        let path = format!("{FOLDER}/a.tar");
+        let computer = {
+            let wire = wire.clone();
+            thread::spawn(move || {
+                let (mut host, phone) = Host::open(&wire, 0, "sync:").unwrap();
+                host.pull(phone, &path, 10 * BLOCK).unwrap();
+                host
+            })
+        };
+        let (asked, asks) = asking();
+        let server = thread::spawn(move || serve_backup(&mut conn, "a.tar", 1, asked));
+        let mut sent = super::asked(&asks, &|| false).unwrap().unwrap();
+        let piece = bytes(PIECE);
+        let why = (0..PIECES * 4).find_map(|_| sent.write_all(&piece).err()).expect("the computer takes no more");
+        assert_eq!(why.kind(), ErrorKind::BrokenPipe);
+        let why = server.join().unwrap().unwrap_err();
+        assert!(format!("{why:#}").contains("before it took all of the backup"), "{why:#}");
+        drop(computer.join().unwrap());
+        assert!(!wire.offered(), "the port is handed back");
+    }
+
+    #[test]
+    fn over_the_cable_a_backup_is_read_on_from_where_it_was_whatever_ended_the_command() {
+        let wire = Wire::plugged();
+        let held = Arc::new(bytes(900 * BLOCK + 5));
+        let door = unguarded();
+        let mut conn = door.connect(wire.cable(LONG, Duration::from_millis(400), || false));
+        let service = format!("sideload-host:{}:{BLOCK}", held.len());
+        let computer = {
+            let (wire, held) = (wire.clone(), held.clone());
+            thread::spawn(move || {
+                // Its adb starts over on the same cable, saying so in the
+                // middle of what the phone waits for; it stops without a
+                // word; the cable is pulled out and put back; and then it
+                // stays.
+                let (mut host, phone) = Host::open(&wire, 0, &service).unwrap();
+                host.serve(phone, &held, 100).unwrap();
+                host.say(Packet::new(adb::CNXN, adb::VERSION, 1 << 20, b"host::".to_vec())).unwrap();
+                let (mut host, phone) = Host::open(&wire, host.link.turn(), &service).unwrap();
+                host.serve(phone, &held, 200).unwrap();
+                let (mut host, phone) = Host::open(&wire, host.link.turn(), &service).unwrap();
+                host.serve(phone, &held, 150).unwrap();
+                wire.plug(false);
+                let pulled = host.link.turn();
+                thread::sleep(Duration::from_millis(300));
+                wire.plug(true);
+                let (mut host, phone) = Host::open(&wire, pulled, &service).unwrap();
+                host.serve(phone, &held, usize::MAX).unwrap()
+            })
+        };
+        let offer = door.offered(&mut conn).unwrap();
+        let went = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let times = went.clone();
+        let again = door.again(|| true, move |away| {
+            times.fetch_add(usize::from(away), std::sync::atomic::Ordering::SeqCst);
+        });
+        let mut served = crate::served::Served::open(conn, offer, Some(again)).unwrap();
+        let mut back = Vec::new();
+        served.read_to_end(&mut back).unwrap();
+        assert!(back == *held);
+        assert_eq!(went.load(std::sync::atomic::Ordering::SeqCst), 3);
+        served.into_connection().unwrap().finish_with(adb::DONE).unwrap();
+        assert_eq!(computer.join().unwrap(), adb::DONE);
     }
 
     #[test]

@@ -7,6 +7,7 @@ pub mod adb;
 pub mod asked;
 pub mod auth;
 pub mod blockmap;
+pub mod cable;
 pub mod commands;
 pub mod computer;
 pub mod fuse;
@@ -25,12 +26,11 @@ pub mod unfinished;
 #[cfg(test)]
 mod testzip;
 pub mod upgrade;
+pub mod usbring;
 pub mod wipe;
 
 #[cfg(target_os = "android")]
 mod ffs;
-#[cfg(any(target_os = "android", test))]
-mod usbring;
 #[cfg(target_os = "android")]
 mod run;
 

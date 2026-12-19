@@ -46,6 +46,14 @@ pub fn begin(cache: &Path, mark: &str, what: &str, size: u64, now: u64) -> Resul
     File::open(dir).and_then(|d| d.sync_all()).with_context(|| format!("sync {}", dir.display()))
 }
 
+/// Have the mark at `mark` under `cache` say what it did, `said`, before work
+/// that came to nothing took its place.
+pub fn put_back(cache: &Path, mark: &str, said: &str) -> Result<()> {
+    let path = cache.join(mark);
+    let mut file = File::create(&path).with_context(|| format!("make {}", path.display()))?;
+    file.write_all(said.as_bytes()).and_then(|()| file.sync_all()).with_context(|| format!("write {}", path.display()))
+}
+
 /// Note in the mark of the restore under way, under `cache`, that it goes
 /// on to what no system installed writes over.
 pub fn past_system(cache: &Path) -> Result<()> {

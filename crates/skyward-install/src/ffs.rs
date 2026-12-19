@@ -4,7 +4,8 @@
 //! has.
 
 use crate::adb::Link;
-use crate::usbring::{Gate, Queue, Ring, DEPTH};
+use crate::cable::{Port, Waits};
+use crate::usbring::{Gate, Queue, Ring, Writes, DEPTH};
 use anyhow::{bail, ensure, Context, Result};
 use skyward_sys::set_prop;
 use skyward_sys::usb::{resting, set};
@@ -357,6 +358,14 @@ impl Shared {
     fn settle(&self) {
         let _ = self.changed.wait_timeout(self.lock(), Duration::from_millis(10));
     }
+
+    /// Whether the computer has the function configured, waiting up to
+    /// `wait` for it to.
+    pub fn configured(&self, wait: Duration) -> bool {
+        let s = self.lock();
+        let (s, _) = self.changed.wait_timeout_while(s, wait, |s| !s.enabled).expect("the USB state lock is never poisoned");
+        s.enabled
+    }
 }
 
 /// The bulk endpoints, which the adb connection runs over. Both are
@@ -368,8 +377,24 @@ pub struct Endpoints {
     ring: Ring<Aio>,
     #[allow(dead_code, reason = "kept open for the reads waiting on it")]
     out: File,
+    /// The writes of what is sent in bulk, before the endpoint as well.
+    writes: Writes<Aio>,
     inn: File,
     shared: Arc<Shared>,
+}
+
+impl Endpoints {
+    /// Read what the computer sent next, `gate` saying for how long it is
+    /// waited for.
+    pub fn read_while(&mut self, buf: &mut [u8], gate: &impl Gate) -> io::Result<usize> {
+        self.ring.read(buf, gate)
+    }
+
+    /// Write `data` for the computer to take, however much it is, `gate`
+    /// saying for how long that is waited for ([`Writes`]).
+    pub fn write_while(&mut self, data: &[u8], gate: &impl Gate) -> io::Result<()> {
+        self.writes.write(data, gate)
+    }
 }
 
 impl Gate for Shared {
@@ -383,6 +408,7 @@ impl Gate for Shared {
 
 // From linux/aio_abi.h.
 const IOCB_CMD_PREAD: u16 = 0;
+const IOCB_CMD_PWRITE: u16 = 1;
 
 /// struct iocb.
 #[derive(Default)]
@@ -415,30 +441,31 @@ struct IoEvent {
 const _: () = assert!(size_of::<Iocb>() == 64);
 const _: () = assert!(size_of::<IoEvent>() == 32);
 
-/// The kernel's asynchronous reads on the bulk out endpoint, as adbd and
-/// the MTP function use them.
+/// The kernel's asynchronous requests on a bulk endpoint, as adbd and the
+/// MTP function use them: reads on the out one, writes on the in one.
 struct Aio {
     ctx: libc::c_ulong,
     fd: i32,
+    opcode: u16,
     /// Each slot's request, kept in place while it waits, for cancelling:
     /// the vector never grows, so it never moves.
     iocbs: Vec<Iocb>,
 }
 
 impl Aio {
-    fn new(fd: i32) -> io::Result<Aio> {
+    fn new(fd: i32, opcode: u16) -> io::Result<Aio> {
         let mut ctx: libc::c_ulong = 0;
         if unsafe { libc::syscall(libc::SYS_io_setup, DEPTH as libc::c_long, &mut ctx) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Aio { ctx, fd, iocbs: (0..DEPTH).map(|_| Iocb::default()).collect() })
+        Ok(Aio { ctx, fd, opcode, iocbs: (0..DEPTH).map(|_| Iocb::default()).collect() })
     }
 }
 
 impl Queue for Aio {
     unsafe fn submit(&mut self, slot: usize, buf: *mut u8, len: usize) -> io::Result<()> {
         let iocb = &mut self.iocbs[slot];
-        *iocb = Iocb { data: slot as u64, opcode: IOCB_CMD_PREAD, fildes: self.fd as u32, buf: buf as u64, nbytes: len as u64, ..Iocb::default() };
+        *iocb = Iocb { data: slot as u64, opcode: self.opcode, fildes: self.fd as u32, buf: buf as u64, nbytes: len as u64, ..Iocb::default() };
         let mut list = [iocb as *mut Iocb];
         loop {
             match unsafe { libc::syscall(libc::SYS_io_submit, self.ctx, 1, list.as_mut_ptr()) } {
@@ -473,7 +500,7 @@ impl Queue for Aio {
 }
 
 impl Drop for Aio {
-    /// Waits for every read still waiting, which the ring cancelled.
+    /// Waits for every request still waiting, which its user cancelled.
     fn drop(&mut self) {
         unsafe { libc::syscall(libc::SYS_io_destroy, self.ctx) };
     }
@@ -553,8 +580,27 @@ impl Usb {
 
         set_prop("sys.usb.ffs.ready", "1")?;
         set("sideload", SWITCH)?;
-        let ring = Ring::new(Aio::new(out.as_raw_fd()).context("set up asynchronous reads of the bulk out endpoint")?);
-        Ok((usb, Endpoints { ring, out, inn, shared }))
+        let ring = Ring::new(Aio::new(out.as_raw_fd(), IOCB_CMD_PREAD).context("set up asynchronous reads of the bulk out endpoint")?);
+        let writes = Writes::new(Aio::new(inn.as_raw_fd(), IOCB_CMD_PWRITE).context("set up asynchronous writes of the bulk in endpoint")?);
+        Ok((usb, Endpoints { ring, out, writes, inn, shared }))
+    }
+
+    /// Take the function off the port and offer it again, as though the
+    /// cable came out and went back in: a computer that stayed connected
+    /// finds the phone anew and starts over, with nothing of what went
+    /// between them before left in either. Where that fails, the port goes
+    /// back to what it offers at rest.
+    pub fn again(mut self, endpoints: Endpoints) -> Result<(Usb, Endpoints)> {
+        let shared = endpoints.shared.clone();
+        set("none", SWITCH)?;
+        drop(endpoints);
+        let _ = self.stop_control();
+        drop(self);
+        shared.set(|s| s.enabled = false);
+        Usb::take(shared).or_else(|e| {
+            set(resting(), SWITCH).with_context(|| format!("after {e:#}"))?;
+            Err(e)
+        })
     }
 
     /// Hand USB back to what it offers at rest. Every endpoint closes
@@ -582,6 +628,37 @@ impl Usb {
 impl Drop for Usb {
     fn drop(&mut self) {
         let _ = self.stop_control();
+    }
+}
+
+/// The phone's port with the adb function on it, for [`crate::cable`].
+struct Taken {
+    usb: Usb,
+    endpoints: Endpoints,
+}
+
+/// Take USB over from adbd for a computer that takes a backup or serves one.
+pub fn port(shared: Arc<Shared>) -> Result<Box<dyn Port>> {
+    let (usb, endpoints) = Usb::open(shared)?;
+    Ok(Box::new(Taken { usb, endpoints }))
+}
+
+impl Port for Taken {
+    fn read(&mut self, buf: &mut [u8], waits: &Waits) -> io::Result<usize> {
+        self.endpoints.read_while(buf, waits)
+    }
+
+    fn write(&mut self, data: &[u8], waits: &Waits) -> io::Result<()> {
+        self.endpoints.write_while(data, waits)
+    }
+
+    fn again(self: Box<Self>) -> Result<Box<dyn Port>> {
+        let (usb, endpoints) = self.usb.again(self.endpoints)?;
+        Ok(Box::new(Taken { usb, endpoints }))
+    }
+
+    fn close(self: Box<Self>) -> Result<()> {
+        self.usb.close(self.endpoints)
     }
 }
 

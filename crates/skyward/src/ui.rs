@@ -36,6 +36,7 @@ use skyward_net::wlan::{Power as WlanPower, Stage as Joining, Wlan};
 use skyward_sys::sleep::{Sleeper, Slept};
 use skyward_sys::uevent;
 use skyward_systems::Who;
+use skyward_ui::app::ComputerOn;
 use skyward_ui::app::{
     App, Asked, BackupAt, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, DownloadEnd, Effect, EraseStop, FileKind, FileOp,
     FileRow, FileTask, FolderRefused, FsAction, FsRow, Have, Held, ItemEnd, ItemState, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log, LogSources,
@@ -761,7 +762,11 @@ fn backup_end(end: backup::End) -> BackupEnd {
             name: folder.file_name().expect("a backup's folder has a name").to_string_lossy().into_owned(),
             left_out: left_out(unread),
         },
-        backup::End::Restored { unmade } => BackupEnd::Restored { unmade: unmade.iter().map(|p| p.display().to_string()).collect() },
+        backup::End::Restored(backup::Restored { unmade, identity_kept }) => {
+            let shown = |p: PathBuf| p.display().to_string();
+            BackupEnd::Restored { unmade: unmade.into_iter().map(shown).collect(), modem_kept: identity_kept.map(shown) }
+        }
+        backup::End::PutBack(why) => BackupEnd::PutBack(why),
         backup::End::Stopped => BackupEnd::Stopped,
         backup::End::Refused(refusal) => BackupEnd::Refused(match refusal {
             backup::Refusal::Room { needed, free } => BackupRefusal::Room { needed, free },
@@ -1566,6 +1571,9 @@ struct Pages<'a> {
     /// and once it has begun writing, /metadata stays as the backup holds
     /// it until the phone restarts: no settings go into it.
     restores_whole: bool,
+    /// The backup or the restore under way has the USB port, for a computer
+    /// on the cable.
+    backs_up_on_cable: bool,
     metadata_restored: bool,
     /// An update's merge followed: one the recovery found under way, which
     /// the kernel took up again as the snapshots were mapped, or one started
@@ -1786,6 +1794,7 @@ impl<'a> Pages<'a> {
         app.state.phone_logs = cfg.wipe.logs.len();
         app.state.data_whole = cfg.backup.data_whole;
         app.state.computer_backup = cfg.backup.computer;
+        app.state.modem_restored = cfg.backup.efs_restore;
         // Skyward lives in a recovery partition of each slot where the phone
         // has them, and the install page then offers to keep it there. Such a
         // phone holds a second system where it also has boot and init_boot
@@ -1865,6 +1874,7 @@ impl<'a> Pages<'a> {
             relabeler: None,
             backuper: None,
             restores_whole: false,
+            backs_up_on_cable: false,
             metadata_restored: false,
             merger: None,
             systems_worker,
@@ -2656,6 +2666,10 @@ impl Pages<'_> {
         }
         if backed {
             self.backuper = None;
+            // One on the cable has handed the port back by now.
+            if std::mem::take(&mut self.backs_up_on_cable) {
+                self.sideloading = false;
+            }
             self.restores_whole = false;
             // A restore may have written another kernel, or left its mark.
             if !self.cfg.device.ab && self.app.state.backup_job.as_ref().is_some_and(|job| job.restore) {
@@ -3012,13 +3026,14 @@ impl Pages<'_> {
     }
 
     /// Internal storage goes to the computer while it is open, and no
-    /// erasing or installing could take it away. File transfer that does
+    /// erasing, installing or backup on the cable could take it away. File transfer that does
     /// not follow, or whose service ended, stops, and the page says why.
     fn offer_storage(&mut self, now: u64) -> Result<()> {
         let kept = match &mut self.transfer {
             Some(t) if !t.service.running() => Err(anyhow!("the file transfer service ended")),
             Some(t) => {
-                let offer = self.app.state.data.storage_open() && self.eraser.is_none() && self.installer.is_none();
+                let free = self.eraser.is_none() && self.installer.is_none() && !self.backs_up_on_cable;
+                let offer = self.app.state.data.storage_open() && free;
                 t.offer(offer, self.app.state.lang).and_then(|()| {
                     if &t.zone != self.app.state.zone() {
                         t.zone = self.app.state.zone().clone();
@@ -3731,17 +3746,32 @@ impl Pages<'_> {
         Ok(())
     }
 
-    /// Back the parts chosen up to a computer on the WLAN, which takes them
-    /// as one file from the phone at `address`.
-    fn back_up_to_computer(&mut self, parts: [bool; 5], address: std::net::Ipv4Addr, compress: bool, called: (Option<String>, Option<String>), now: u64) -> Result<()> {
+    /// Where a computer is waited for: on the WLAN, the phone being at
+    /// `address`, or with none on the cable, whose port the work has from here
+    /// until it ends. None where file transfer does not let the port go, as
+    /// the page is told.
+    fn reach(&mut self, address: Option<std::net::Ipv4Addr>, now: u64) -> Result<Option<(backup::Reach, ComputerOn)>> {
+        if let Some(address) = address {
+            let at = std::net::SocketAddr::from((address, skyward_install::net::PORT));
+            return Ok(Some((backup::Reach::Wlan(at), ComputerOn::Wlan)));
+        }
+        ensure!(!self.sideloading && !self.fastboot, "the USB port is in use already");
+        Ok(withhold(&mut self.transfer, &mut self.app, now)?.then_some((backup::Reach::Cable, ComputerOn::Cable)))
+    }
+
+    /// Back the parts chosen up to a computer, which takes them as one file
+    /// over the WLAN from the phone at `address`, or over the cable.
+    fn back_up_to_computer(&mut self, parts: [bool; 5], address: Option<std::net::Ipv4Addr>, compress: bool, called: (Option<String>, Option<String>), now: u64) -> Result<()> {
         ensure!(self.backuper.is_none(), "a backup or restore is under way already");
         if self.installer.is_some() {
             self.app.report(self.app.state.lang.pick(INSTALL_UNFINISHED), now);
             return Ok(());
         }
         let task = self.backup_task(parts, compress, called)?;
-        self.backuper = Some(backup::Worker::to_computer(task, (address, skyward_install::net::PORT).into())?);
-        self.app.backup_started_with_computer(false);
+        let Some((at, line)) = self.reach(address, now)? else { return Ok(()) };
+        self.backuper = Some(backup::Worker::to_computer(task, at)?);
+        (self.backs_up_on_cable, self.sideloading) = (at == backup::Reach::Cable, self.sideloading || at == backup::Reach::Cable);
+        self.app.backup_started_with_computer(false, line);
         Ok(())
     }
 
@@ -3764,6 +3794,8 @@ impl Pages<'_> {
             system: self.info.os_version.clone(),
             android: self.info.android.clone(),
             efs: self.cfg.backup.efs.clone(),
+            efs_restore: self.cfg.backup.efs_restore,
+            efs_kept: self.cfg.backup.efs_kept.clone(),
             skipped: self.cfg.backup.data_skipped.clone(),
             system_images: self.cfg.backup.system_images.clone(),
             data_whole: self.cfg.backup.data_whole,
@@ -3787,17 +3819,19 @@ impl Pages<'_> {
         Ok(())
     }
 
-    /// Restore the backup a computer on the WLAN serves the phone at
-    /// `address`, once what of it to restore is chosen.
-    fn restore_from_computer(&mut self, address: std::net::Ipv4Addr, now: u64) -> Result<()> {
+    /// Restore the backup a computer serves, over the WLAN to the phone at
+    /// `address` or over the cable, once what of it to restore is chosen.
+    fn restore_from_computer(&mut self, address: Option<std::net::Ipv4Addr>, now: u64) -> Result<()> {
         ensure!(self.backuper.is_none(), "a backup or restore is under way already");
         if self.installer.is_some() {
             self.app.report(self.app.state.lang.pick(INSTALL_UNFINISHED), now);
             return Ok(());
         }
         let task = self.restore_task(PathBuf::new(), [false; 5]);
-        self.backuper = Some(backup::Worker::from_computer(task, (address, skyward_install::net::PORT).into())?);
-        self.app.backup_started_with_computer(true);
+        let Some((at, line)) = self.reach(address, now)? else { return Ok(()) };
+        self.backuper = Some(backup::Worker::from_computer(task, at)?);
+        (self.backs_up_on_cable, self.sideloading) = (at == backup::Reach::Cable, self.sideloading || at == backup::Reach::Cable);
+        self.app.backup_started_with_computer(true, line);
         Ok(())
     }
 
@@ -3811,6 +3845,8 @@ impl Pages<'_> {
             skipped: self.cfg.backup.data_skipped.clone(),
             system_images: self.cfg.backup.system_images.clone(),
             data_whole: self.cfg.backup.data_whole,
+            efs: self.cfg.backup.efs.clone(),
+            efs_restore: self.cfg.backup.efs_restore,
             phone: backup::Phone::read(),
             detach: detach(self.programs.to_vec()),
         }

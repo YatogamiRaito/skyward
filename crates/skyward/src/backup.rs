@@ -9,11 +9,13 @@ use skyward_block::{mount, BY_NAME};
 use skyward_crypto::data::SHARED_STORAGE;
 use skyward_files::{Cancelled, Ownership};
 use skyward_backup::packed::{self, Packed, Packer};
-use skyward_install::computer::{self, Door};
+use skyward_install::adb::Connection;
+use skyward_install::computer::{self, Door, Line};
 use skyward_install::served::Served;
 use skyward_install::{adb, unfinished};
 use skyward_sys::worker::Teller;
 use skyward_vab::{Slot, SnapshotState};
+use identity::Identity;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
@@ -184,6 +186,10 @@ pub struct BackupTask {
     /// calibration, and what of the data partition its own secure world
     /// keeps in step, which a backup leaves out.
     pub efs: Vec<String>,
+    /// The first go back onto this phone, so the backup says which it is,
+    /// and these, where the phone has them, go along and never back.
+    pub efs_restore: bool,
+    pub efs_kept: Vec<String>,
     pub skipped: Vec<String>,
     /// The phone's partitions outside super that go with its system.
     pub system_images: Vec<String>,
@@ -210,17 +216,30 @@ pub struct RestoreTask {
     pub system_images: Vec<String>,
     /// The phone restores a data partition backed up whole.
     pub data_whole: bool,
+    /// The phone's partitions of its identity, and whether they go back, as
+    /// [`identity`] puts them, though the recovery holds them.
+    pub efs: Vec<String>,
+    pub efs_restore: bool,
     pub phone: Phone,
     /// What has to happen before the slot's partitions in super are written
     /// over, as before an update.
     pub detach: skyward_install::Detach,
 }
 
-/// A computer on the WLAN a backup goes to, as one file it takes with
-/// `adb pull`, or comes from, as it serves that file with `adb sideload`.
+/// What a computer is waited for on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// The phone's USB port.
+    Cable,
+    /// The WLAN, the phone listening at this address of its own, and adb's
+    /// port.
+    Wlan(SocketAddr),
+}
+
+/// A computer a backup goes to, as one file it takes with `adb pull`, or
+/// comes from, as it serves that file with `adb sideload`.
 pub struct Computer {
-    /// Where the phone listens for it: its WLAN address, and adb's port.
-    at: SocketAddr,
+    at: Reach,
     /// What the screen answers a computer asking to be let in.
     answers: Receiver<bool>,
     /// The parts the screen says to restore of the backup found.
@@ -291,10 +310,11 @@ impl std::fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 pub enum Event {
-    /// The phone listens for the computer at `address`, to give it the
-    /// backup as `file`, as `adb pull` names it, or to take the one the
-    /// computer serves where there is none.
-    Listening { address: String, file: Option<String> },
+    /// The phone waits for the computer, on the WLAN at `address` and on the
+    /// cable where there is none, to give it the backup as `file`, as `adb
+    /// pull` names it, or to take the one the computer serves where there is
+    /// none.
+    Listening { address: Option<String>, file: Option<String> },
     /// The computer takes the backup, or serves one.
     AtWork,
     /// The computer went away while it served the backup, and is waited
@@ -321,15 +341,27 @@ pub enum End {
     /// A backup made, in this folder, and what of the phone's files did
     /// not read and so is not in it, each by where it is on the phone.
     Saved { folder: PathBuf, unread: Vec<Unread> },
-    /// A backup restored, but for the folders a key of their own began in
-    /// that are gone, which only the system makes, with what the backup
-    /// held in them: those of users the phone has not got.
-    Restored { unmade: Vec<PathBuf> },
+    Restored(Restored),
+    /// The partitions of the phone's identity were not written, as this
+    /// says, and hold what they did before; nothing else was begun.
+    PutBack(String),
     /// Stopped as asked, with nothing of the backup left, or nothing of
     /// the restore written.
     Stopped,
     Refused(Refusal),
     Failed(String),
+}
+
+/// A backup restored.
+#[derive(Debug, Default)]
+pub struct Restored {
+    /// The folders a key of their own began in that are gone, which only the
+    /// system makes, with what the backup held in them: those of users the
+    /// phone has not got.
+    pub unmade: Vec<PathBuf>,
+    /// The file what the partitions of the phone's identity held before is
+    /// kept in, where they were written.
+    pub identity_kept: Option<PathBuf>,
 }
 
 pub struct Worker {
@@ -350,16 +382,15 @@ impl Worker {
         Worker::start_with(|_, _, _| task)
     }
 
-    /// Back up to a computer on the WLAN, listening for it at `at`; the
-    /// screen says whether one asking is let in with [`Worker::pair`].
-    pub fn to_computer(t: BackupTask, at: SocketAddr) -> Result<Worker> {
+    /// Back up to a computer, waited for at `at`; the screen says whether one
+    /// asking over the WLAN is let in with [`Worker::pair`].
+    pub fn to_computer(t: BackupTask, at: Reach) -> Result<Worker> {
         Worker::start_with(|answers, chosen, wlan| Task::BackupToComputer(t, Computer { at, answers, chosen, wlan }))
     }
 
-    /// Restore the backup a computer on the WLAN serves, as
-    /// [`Worker::to_computer`] makes one, the screen choosing what of it
-    /// with [`Worker::choose`].
-    pub fn from_computer(t: RestoreTask, at: SocketAddr) -> Result<Worker> {
+    /// Restore the backup a computer serves, as [`Worker::to_computer`] makes
+    /// one, the screen choosing what of it with [`Worker::choose`].
+    pub fn from_computer(t: RestoreTask, at: Reach) -> Result<Worker> {
         Worker::start_with(|answers, chosen, wlan| Task::RestoreFromComputer(t, Computer { at, answers, chosen, wlan }))
     }
 
@@ -369,7 +400,7 @@ impl Worker {
         let wlan = Arc::new(AtomicU32::new(0));
         let task = task(answers, choices, wlan.clone());
         if let Task::BackupToComputer(_, c) | Task::RestoreFromComputer(_, c) = &task
-            && let SocketAddr::V4(at) = c.at
+            && let Reach::Wlan(SocketAddr::V4(at)) = c.at
         {
             wlan.store(u32::from(*at.ip()), Ordering::SeqCst);
         }
@@ -381,13 +412,14 @@ impl Worker {
             };
             let ended = match task {
                 Task::Backup(t) => backup(t, &tell, &stop).map(|(folder, unread)| End::Saved { folder, unread }),
-                Task::Restore(t) => restore(t, &tell, &stop).map(|unmade| End::Restored { unmade }),
+                Task::Restore(t) => restore(t, &tell, &stop).map(End::Restored),
                 Task::BackupToComputer(t, c) => backup_to_computer(t, c, &teller, &stop).map(|(folder, unread)| End::Saved { folder, unread }),
-                Task::RestoreFromComputer(t, c) => restore_from_computer(t, c, &teller, &stop).map(|unmade| End::Restored { unmade }),
+                Task::RestoreFromComputer(t, c) => restore_from_computer(t, c, &teller, &stop).map(End::Restored),
             };
             let end = match ended {
                 Ok(end) => end,
                 Err(e) if e.is::<Cancelled>() => End::Stopped,
+                Err(e) if e.is::<identity::PutBack>() => End::PutBack(format!("{e:#}")),
                 Err(e) => match e.downcast::<Refusal>() {
                     Ok(refusal) => End::Refused(refusal),
                     Err(e) => End::Failed(format!("{e:#}")),
@@ -399,7 +431,8 @@ impl Worker {
                     let paths: Vec<&str> = unread.iter().map(|u| u.path.as_str()).collect();
                     format!("backup saved in {}, all but what did not read: {}", folder.display(), paths.join(", "))
                 }
-                End::Restored { unmade } => format!("backup restored, all but {unmade:?}"),
+                End::Restored(Restored { unmade, identity_kept }) => format!("backup restored, all but {unmade:?}; the identity before is in {identity_kept:?}"),
+                End::PutBack(why) => format!("backup not restored: {why}"),
                 End::Stopped => "backup stopped".into(),
                 End::Refused(why) => format!("backup refused: {why}"),
                 End::Failed(why) => format!("backup failed: {why}"),
@@ -598,10 +631,12 @@ struct Planned {
     data_files: bool,
     /// The phone the data partition backed up whole is bound to.
     whole_of: Option<Whole>,
+    /// The phone its identity backed up goes back onto.
+    phone: Option<skyward_backup::Phone>,
     skipped: Skipped,
     storage_skipped: Skipped,
-    /// /metadata, taken off while it is read whole, and mounted again as
-    /// this is let go.
+    /// /metadata and the partitions of the phone's identity, taken off while
+    /// they are read whole, and mounted again as this is let go.
     _released: Vec<Released>,
 }
 
@@ -653,6 +688,40 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<(P
     Ok((folder, left_out))
 }
 
+/// Wait for the computer at `at` on what `door` lets it in by: gives its
+/// connection to `then`, the screen told what to run on it, `file` being
+/// what it is to take.
+fn wait_at<T>(
+    door: Door,
+    wlan: Arc<AtomicU32>,
+    at: Reach,
+    teller: &Teller<Event>,
+    file: Option<String>,
+    then: impl Waited<T>,
+) -> Result<T> {
+    let what = file.as_ref().map_or_else(|| "a backup served with adb sideload".into(), |file| format!("adb pull {file}"));
+    match at {
+        Reach::Wlan(at) => {
+            let door = door.following(following(wlan, teller, file.clone()));
+            let conn = door.listen(at).with_context(|| format!("listen at {at}"))?;
+            teller.tell(Event::Listening { address: Some(at.to_string()), file });
+            skyward_sys::kmsg(&format!("backup: listening at {at} for {what}"))?;
+            then.on(door, conn)
+        }
+        Reach::Cable => {
+            let conn = door.plug().context("offer adb on the USB port")?;
+            teller.tell(Event::Listening { address: None, file });
+            skyward_sys::kmsg(&format!("backup: waiting on the cable for {what}"))?;
+            then.on(door, conn)
+        }
+    }
+}
+
+/// What is done once a computer is waited for, on whichever line.
+trait Waited<T> {
+    fn on<L: Line>(self, door: Door, conn: Connection<L>) -> Result<T>;
+}
+
 /// Make the backup as the computer at `c.at` takes it with `adb pull`, one
 /// file packed as it is made, which holds the folder a USB drive would:
 /// gives the file, by the path the computer asks for, and what of the
@@ -673,41 +742,61 @@ fn backup_to_computer(t: BackupTask, c: Computer, teller: &Teller<Event>, cancel
     };
     let file = format!("{}.{}", t.stamp, packed::EXTENSION);
     let path = format!("{}/{file}", computer::FOLDER);
-    let door = door(c.answers, teller, stopped.clone()).following(following(c.wlan, teller, Some(path.clone())));
-    let mut conn = door.listen(c.at).with_context(|| format!("listen at {}", c.at))?;
-    tell(Event::Listening { address: c.at.to_string(), file: Some(path.clone()) });
-    skyward_sys::kmsg(&format!("backup: listening at {} for adb pull {path}", c.at))?;
-    let (asked, asks) = computer::asking();
-    let made = u32::try_from(t.made).unwrap_or(0);
-    let server = thread::Builder::new()
-        .name("backup-computer".into())
-        .spawn(move || computer::serve_backup(&mut conn, &file, made, asked))
-        .context("start serving the computer")?;
-    let sent = (|| -> Result<Vec<Unread>> {
-        let Some(to) = computer::asked(&asks, &stopped)? else { return Err(Cancelled.into()) };
-        skyward_sys::kmsg("backup: the computer takes the backup")?;
-        tell(Event::AtWork);
-        let planned = plan(&t, cancel)?;
-        let mut packer = Packer::new(to, &t.stamp, t.made);
-        let (items, left_out) = make(&planned, &mut packer, &tell, cancel)?;
-        manifest_of(&t, &planned, items)?.write(&mut packer)?;
-        drop(planned);
-        packer.finish().and_then(|to| to.end()).context("send the end of the backup")?;
-        Ok(left_out)
-    })();
-    if sent.is_err() {
-        over.store(true, Ordering::Relaxed);
-    }
-    let served = server.join().map_err(|_| anyhow!("serving the computer panicked"))?;
-    match (sent, served) {
-        (Ok(left_out), Ok(())) => Ok((PathBuf::from(path), left_out)),
-        (Err(e), _) if e.is::<Cancelled>() || e.is::<Refusal>() => Err(e),
-        // Stopped while it waited for the computer.
-        (Err(e), _) if cancel.load(Ordering::Relaxed) => Err(e.context(Cancelled)),
-        // Where the computer went, what it did says why.
-        (Err(e), Err(why)) => Err(why.context(format!("{e:#}"))),
-        (Err(e), Ok(())) => Err(e),
-        (Ok(_), Err(why)) => Err(why),
+    let door = door(c.answers, teller, stopped.clone());
+    let giving = Giving { t: &t, file, path: path.clone(), tell: &tell, stopped: &stopped, over: &over, cancel };
+    let left_out = wait_at(door, c.wlan, c.at, teller, Some(path.clone()), giving)?;
+    Ok((PathBuf::from(path), left_out))
+}
+
+/// Giving the computer the backup `t` as `file`, which it asks for by
+/// `path`: what of the phone's files did not read and so is not in it.
+struct Giving<'a> {
+    t: &'a BackupTask,
+    file: String,
+    path: String,
+    tell: &'a dyn Fn(Event),
+    stopped: &'a dyn Fn() -> bool,
+    over: &'a AtomicBool,
+    cancel: &'a AtomicBool,
+}
+
+impl Waited<Vec<Unread>> for Giving<'_> {
+    fn on<L: Line>(self, _: Door, mut conn: Connection<L>) -> Result<Vec<Unread>> {
+        let Giving { t, file, path, tell, stopped, over, cancel } = self;
+        let (asked, asks) = computer::asking();
+        let made = u32::try_from(t.made).unwrap_or(0);
+        // The connection goes with the thread: the port is back as it was
+        // once serving is over.
+        let server = thread::Builder::new()
+            .name("backup-computer".into())
+            .spawn(move || computer::serve_backup(&mut conn, &file, made, asked))
+            .context("start serving the computer")?;
+        let sent = (|| -> Result<Vec<Unread>> {
+            let Some(to) = computer::asked(&asks, stopped)? else { return Err(Cancelled.into()) };
+            skyward_sys::kmsg(&format!("backup: the computer takes {path}"))?;
+            tell(Event::AtWork);
+            let planned = plan(t, cancel)?;
+            let mut packer = Packer::new(to, &t.stamp, t.made);
+            let (items, left_out) = make(&planned, &mut packer, tell, cancel)?;
+            manifest_of(t, &planned, items)?.write(&mut packer)?;
+            drop(planned);
+            packer.finish().and_then(|to| to.end()).context("send the end of the backup")?;
+            Ok(left_out)
+        })();
+        if sent.is_err() {
+            over.store(true, Ordering::Relaxed);
+        }
+        let served = server.join().map_err(|_| anyhow!("serving the computer panicked"))?;
+        match (sent, served) {
+            (Ok(left_out), Ok(())) => Ok(left_out),
+            (Err(e), _) if e.is::<Cancelled>() || e.is::<Refusal>() => Err(e),
+            // Stopped while it waited for the computer.
+            (Err(e), _) if cancel.load(Ordering::Relaxed) => Err(e.context(Cancelled)),
+            // Where the computer went, what it did says why.
+            (Err(e), Err(why)) => Err(why.context(format!("{e:#}"))),
+            (Err(e), Ok(())) => Err(e),
+            (Ok(_), Err(why)) => Err(why),
+        }
     }
 }
 
@@ -738,7 +827,7 @@ fn following(wlan: Arc<AtomicU32>, teller: &Teller<Event>, file: Option<String>)
         {
             telling.1 = Some(to);
             let _ = skyward_sys::kmsg(&format!("backup: the phone's address moved from {at} to {to}: listening there"));
-            telling.0.tell(Event::Listening { address: to.to_string(), file: file.clone() });
+            telling.0.tell(Event::Listening { address: Some(to.to_string()), file: file.clone() });
         }
         Some(to)
     }
@@ -749,7 +838,7 @@ fn following(wlan: Arc<AtomicU32>, teller: &Teller<Event>, file: Option<String>)
 /// backup's is, and read again as it is written. A computer that goes away
 /// is waited for; once anything is written, for as long as it takes, the
 /// phone being of no use half written.
-fn restore_from_computer(mut t: RestoreTask, c: Computer, teller: &Teller<Event>, cancel: &Arc<AtomicBool>) -> Result<Vec<PathBuf>> {
+fn restore_from_computer(t: RestoreTask, c: Computer, teller: &Teller<Event>, cancel: &Arc<AtomicBool>) -> Result<Restored> {
     // Once the phone is being written, nothing stops the work: one asked to
     // just before finds it under way.
     let writing = Arc::new(AtomicBool::new(false));
@@ -763,19 +852,34 @@ fn restore_from_computer(mut t: RestoreTask, c: Computer, teller: &Teller<Event>
         }
         teller.tell(event);
     };
-    let door = door(c.answers, teller, stopped.clone()).following(following(c.wlan, teller, None));
-    let mut conn = door.listen(c.at).with_context(|| format!("listen at {}", c.at))?;
-    tell(Event::Listening { address: c.at.to_string(), file: None });
-    skyward_sys::kmsg(&format!("backup: listening at {} for a backup served with adb sideload", c.at))?;
-    let restored = (|| -> Result<Vec<PathBuf>> {
-        let offer = door.offered(&mut conn).map_err(|e| anyhow!(e).context("wait for adb sideload on the WLAN"))?;
+    let door = door(c.answers, teller, stopped.clone());
+    let taking = Taking { t, chosen: c.chosen, tell: &tell, stopped: &stopped, writing: writing.clone(), teller: teller.clone(), cancel };
+    match wait_at(door, c.wlan, c.at, teller, None, taking) {
+        // Stopped while it waited for the computer.
+        Err(e) if stopped() && !e.is::<Refusal>() => Err(e.context(Cancelled)),
+        other => other,
+    }
+}
+
+/// Restoring the backup the computer serves, once what of it is `chosen`.
+struct Taking<'a> {
+    t: RestoreTask,
+    chosen: Receiver<[bool; 5]>,
+    tell: &'a dyn Fn(Event),
+    stopped: &'a dyn Fn() -> bool,
+    writing: Arc<AtomicBool>,
+    teller: Teller<Event>,
+    cancel: &'a AtomicBool,
+}
+
+impl Waited<Restored> for Taking<'_> {
+    fn on<L: Line>(self, door: Door, mut conn: Connection<L>) -> Result<Restored> {
+        let Taking { mut t, chosen, tell, stopped, writing, teller, cancel } = self;
+        let offer = door.offered(&mut conn).map_err(|e| anyhow!(e).context(format!("wait for adb sideload on {}", L::ON)))?;
         tell(Event::AtWork);
-        let again = {
-            let (writing, told) = (writing.clone(), teller.clone());
-            door.again(move || writing.load(Ordering::SeqCst), move |away| {
-                told.tell(if away { Event::Away } else { Event::AtWork });
-            })
-        };
+        let again = door.again(move || writing.load(Ordering::SeqCst), move |away| {
+            teller.tell(if away { Event::Away } else { Event::AtWork });
+        });
         let packed = Packed::read(Served::open(conn, offer, Some(again)).context("read what the computer serves")?)?;
         let manifest = packed.manifest().clone();
         tell(Event::Found(Box::new(manifest.clone())));
@@ -783,23 +887,18 @@ fn restore_from_computer(mut t: RestoreTask, c: Computer, teller: &Teller<Event>
             if stopped() {
                 return Err(Cancelled.into());
             }
-            match c.chosen.recv_timeout(Duration::from_millis(200)) {
+            match chosen.recv_timeout(Duration::from_millis(200)) {
                 Ok(parts) => break parts,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Cancelled.into()),
             }
         };
-        let restored = restore_from(t, &packed, &manifest, &tell, cancel);
+        let restored = restore_from(t, &packed, &manifest, tell, cancel);
         // The command on the computer ends, saying whether it went well.
         if let Some(mut conn) = packed.into_inner().into_connection() {
             let _ = conn.finish_with(if restored.is_ok() { adb::DONE } else { adb::FAILED });
         }
         restored
-    })();
-    match restored {
-        // Stopped while it waited for the computer.
-        Err(e) if stopped() && !e.is::<Refusal>() => Err(e.context(Cancelled)),
-        other => other,
     }
 }
 
@@ -887,10 +986,21 @@ fn plan(t: &BackupTask, cancel: &AtomicBool) -> Result<Planned> {
         plan.push((Part::Media, "media".into(), Source::Media, bytes));
         needed += entries * ENTRY_BYTES;
     }
+    let mut phone = None;
     if efs {
-        for name in &t.efs {
+        let kept = t.efs_kept.iter().filter(|name| t.efs_restore && !t.efs.contains(name) && partition(name).exists());
+        if t.efs_restore {
+            let serial = t.phone.serial.clone().context("the phone does not say its serial number, which a backup of its identity is bound to")?;
+            phone = Some(skyward_backup::Phone { serial, bootloader: t.phone.bootloader.clone() });
+        }
+        for name in t.efs.iter().chain(kept) {
             let device = partition(name);
             ensure!(device.exists(), "the phone has no partition {name}");
+            if t.efs_restore {
+                // Read as the storage holds it, whole, with nothing mounted
+                // from it changing it meanwhile.
+                released.push(Released::take(device.clone()).with_context(|| format!("take {name} off to read it whole"))?);
+            }
             let size = skyward_block::size_bytes(&device)?;
             plan.push((Part::Efs, name.clone(), Source::Block(device), size));
         }
@@ -909,6 +1019,7 @@ fn plan(t: &BackupTask, cancel: &AtomicBool) -> Result<Planned> {
         compress,
         data_files: data && !whole,
         whole_of,
+        phone,
         skipped,
         storage_skipped,
         _released: released,
@@ -976,6 +1087,7 @@ fn manifest_of(t: &BackupTask, p: &Planned, items: Vec<Item>) -> Result<Manifest
         name: t.name.as_deref().and_then(skyward_backup::label),
         note: t.note.as_deref().and_then(skyward_backup::label),
         whole: p.whole_of.clone(),
+        phone: p.phone.clone(),
         items,
     })
 }
@@ -1012,16 +1124,15 @@ impl<R: Read> Read for Counted<'_, R> {
 }
 
 /// Restore the backup in the folder `t` names.
-fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<Vec<PathBuf>> {
+fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<Restored> {
     skyward_block::guard::writes_allowed("restoring a backup")?;
     let manifest = Manifest::read(&t.folder)?;
     let folder = t.folder.clone();
     restore_from(t, &folder, &manifest, tell, cancel)
 }
 
-/// Restore the backup `manifest` records, its files read from `from`:
-/// gives the folders a key of their own began in that it could not make.
-fn restore_from(t: RestoreTask, from: &dyn Shelved, manifest: &Manifest, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<Vec<PathBuf>> {
+/// Restore the backup `manifest` records, its files read from `from`.
+fn restore_from(t: RestoreTask, from: &dyn Shelved, manifest: &Manifest, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<Restored> {
     skyward_block::guard::writes_allowed("restoring a backup")?;
     if manifest.device != t.device {
         return Err(Refusal::OtherPhone(manifest.device.clone()).into());
@@ -1035,8 +1146,14 @@ fn restore_from(t: RestoreTask, from: &dyn Shelved, manifest: &Manifest, tell: &
     if items.iter().any(|i| i.whole_data()) {
         items.retain(|i| !(i.part == Part::Boot && i.name == RECOVERY));
     }
+    // What is the phone's identity goes back its own way, and before all
+    // else: where it does not, nothing else is begun. What went along with
+    // it, or was put among it by whoever made the backup, goes nowhere.
+    let identity = |i: &Item| t.efs_restore && i.part == Part::Efs;
+    items.retain(|i| !identity(i) || t.efs.contains(&i.name));
     ensure!(!items.is_empty(), "nothing chosen to restore is in the backup");
-    items.sort_by_key(|i| RESTORE_ORDER.iter().position(|&p| p == i.part));
+    items.sort_by_key(|i| if identity(i) { None } else { RESTORE_ORDER.iter().position(|&p| p == i.part) });
+    let of_identity: Vec<(usize, &Item)> = items.iter().enumerate().filter(|(_, i)| identity(i)).map(|(k, i)| (k, *i)).collect();
     // All that can be seen before anything is written.
     let system = items.iter().any(|i| i.part == Part::System);
     if slot.is_some() && (system || items.iter().any(|i| i.part == Part::Boot)) {
@@ -1050,6 +1167,9 @@ fn restore_from(t: RestoreTask, from: &dyn Shelved, manifest: &Manifest, tell: &
     if items.iter().any(|i| i.whole_data()) {
         same_phone(&t, manifest, &items)?;
     }
+    if !of_identity.is_empty() {
+        identity::may_go_back(&t, manifest, &of_identity.iter().map(|(_, i)| *i).collect::<Vec<_>>())?;
+    }
     for item in &items {
         match item.part {
             Part::Boot | Part::Efs => {
@@ -1057,7 +1177,7 @@ fn restore_from(t: RestoreTask, from: &dyn Shelved, manifest: &Manifest, tell: &
                 ensure!(device.exists(), "the phone has no partition {}", device.display());
                 // A partition the guard holds, as the S20 FE's EFS ones, is
                 // refused before anything is written, not halfway through.
-                if skyward_block::guard::check(&device).is_err() {
+                if !identity(item) && skyward_block::guard::check(&device).is_err() {
                     return Err(Refusal::Held(item.name.clone()).into());
                 }
                 let size = skyward_block::size_bytes(&device)?;
@@ -1134,6 +1254,19 @@ fn restore_from(t: RestoreTask, from: &dyn Shelved, manifest: &Manifest, tell: &
     if mark.is_some() {
         marking(skyward_install::cache_writable());
     }
+    // All of the phone's identity is taken in, and what is there now kept,
+    // before anything is taken off or written.
+    let mut identity_kept = None;
+    let identities = match of_identity.is_empty() {
+        true => None,
+        false => Some(Identity::read(from, &of_identity)?),
+    };
+    if let Some(identity) = identities.as_ref().filter(|identity| !identity.there_already()) {
+        let cache = Path::new(skyward_install::CACHE_POINT);
+        let kept = identity.keep(cache, &t).context("keep what the partitions of the phone's identity hold now, without which nothing is written")?;
+        skyward_sys::kmsg(&format!("what the partitions of the phone's identity hold now is kept in {}", kept.display()))?;
+        identity_kept = Some(kept);
+    }
     match super_whole.then(|| logical_sizes(slot)) {
         // Nothing is mounted from a super that does not say what it holds.
         Some(Err(e)) => skyward_sys::kmsg(&format!("super does not say what it holds, and is written over: {e:#}"))?,
@@ -1146,15 +1279,37 @@ fn restore_from(t: RestoreTask, from: &dyn Shelved, manifest: &Manifest, tell: &
     if slot.is_some() && items.iter().any(|i| i.part == Part::Boot) {
         skyward_systems::install::ensure_installed()?;
     }
-    if let Some(cache) = mark {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        marking(unfinished::begin(cache, unfinished::RESTORE_MARK, "restore", manifest.size(), now));
+    let begin = || {
+        if let Some(cache) = mark {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            marking(unfinished::begin(cache, unfinished::RESTORE_MARK, "restore", manifest.size(), now));
+        }
+    };
+    // One of a restore cut off before this one stays where this one comes to
+    // nothing.
+    let earlier = mark.and_then(|cache| unfinished::found(cache, unfinished::RESTORE_MARK));
+    begin();
+    if let Some(identity) = &identities {
+        // No system installed makes these whole again.
+        if let (Some(cache), Some(_)) = (mark, &identity_kept) {
+            marking(unfinished::past_system(cache));
+        }
+        if let Err(e) = identity.write(identity_kept.as_deref().unwrap_or(Path::new("")), tell) {
+            if let (Some(cache), true) = (mark, e.is::<identity::PutBack>()) {
+                marking(match earlier {
+                    Some(earlier) => unfinished::put_back(cache, unfinished::RESTORE_MARK, &earlier),
+                    None => unfinished::end(cache, unfinished::RESTORE_MARK),
+                });
+            }
+            return Err(e);
+        }
+        begin();
     }
     // Once anything is written, the restore goes on to its end.
     let go_on = AtomicBool::new(false);
     let mut unmade = Vec::new();
     let mut past_system = false;
-    for (k, item) in items.iter().enumerate() {
+    for (k, item) in items.iter().enumerate().filter(|(_, i)| !identity(i)) {
         if let (Some(cache), false) = (mark, past_system || matches!(item.part, Part::Boot | Part::System)) {
             marking(unfinished::past_system(cache));
             past_system = true;
@@ -1204,7 +1359,7 @@ fn restore_from(t: RestoreTask, from: &dyn Shelved, manifest: &Manifest, tell: &
     if let Some(cache) = mark {
         marking(unfinished::end(cache, unfinished::RESTORE_MARK));
     }
-    Ok(unmade)
+    Ok(Restored { unmade, identity_kept })
 }
 
 /// The phone as a backup of its data partition whole records it: by its
@@ -1513,6 +1668,9 @@ fn write_image(device: &Path, from: &dyn Shelved, stored: &Stored, thin: bool, t
     ensure!(read == stored.sha256, "{} reads back different from the backup", device.display());
     Ok(())
 }
+
+mod identity;
+pub use identity::FOLDER as IDENTITY_FOLDER;
 
 #[cfg(test)]
 mod loop_phone;

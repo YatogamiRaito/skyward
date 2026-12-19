@@ -295,9 +295,9 @@ pub enum Action {
     /// Let the computer asking to connect over the WLAN in, or not: to
     /// send a package, or to take or give a backup.
     Pair(bool),
-    /// Back up to a computer on the WLAN rather than to a place on the
+    /// Back up to a computer on this line rather than to a place on the
     /// phone.
-    BackupToComputer,
+    BackupToComputer(ComputerOn),
     /// Send the image to one of the partitions it fits.
     FlashPartition(usize),
     /// Send the image to these slots.
@@ -321,8 +321,8 @@ pub enum Action {
     BackupPart(usize),
     /// Send the backup to this place.
     BackupTo(Place),
-    /// Restore a backup a computer on the WLAN keeps.
-    RestoreFromComputer,
+    /// Restore a backup a computer on this line keeps.
+    RestoreFromComputer(ComputerOn),
     /// Open a backup found, by its place in the list, to restore it.
     OpenBackup(usize),
     /// Tick or untick a part of the backup being restored.
@@ -684,19 +684,20 @@ pub enum Effect {
     /// [`App::backup_started`], [`App::backup_plan`], [`App::backup_at`]
     /// and [`App::backup_ended`].
     Backup { parts: [bool; 5], place: Place, compress: bool, verify: bool, name: Option<String>, note: Option<String> },
-    /// Back up the parts ticked as one file the computer on the WLAN takes
-    /// with `adb pull` from the phone's `address`, telling how it goes as a
-    /// backup into a place does, and besides with
-    /// [`App::backup_listening`], [`App::backup_pair`] and
-    /// [`App::backup_computer`].
-    BackupToComputer { parts: [bool; 5], address: std::net::Ipv4Addr, compress: bool, name: Option<String>, note: Option<String> },
+    /// Back up the parts ticked as one file the computer takes with `adb
+    /// pull`, over the WLAN from the phone's `address` and over the cable
+    /// where there is none, telling how it goes as a backup into a place
+    /// does, and besides with [`App::backup_listening`],
+    /// [`App::backup_pair`] and [`App::backup_computer`].
+    BackupToComputer { parts: [bool; 5], address: Option<std::net::Ipv4Addr>, compress: bool, name: Option<String>, note: Option<String> },
     /// Restore the parts ticked of the backup in the folder `name` of
     /// `place`, telling how it goes as a backup does.
     Restore { place: Place, name: String, parts: [bool; 5] },
-    /// Listen at the phone's address on the WLAN for a computer to serve a
-    /// backup with `adb sideload`, telling what it holds with
-    /// [`App::backup_found`], and how it goes as a backup to one does.
-    RestoreFromComputer(std::net::Ipv4Addr),
+    /// Wait for a computer to serve a backup with `adb sideload`, over the
+    /// WLAN at the phone's address and over the cable where there is none,
+    /// telling what it holds with [`App::backup_found`], and how it goes as
+    /// a backup to one does.
+    RestoreFromComputer(Option<std::net::Ipv4Addr>),
     /// Restore these parts of the backup the computer serves.
     RestoreChosen([bool; 5]),
     /// Look for backups in the places that can be read, telling what is

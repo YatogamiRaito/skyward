@@ -130,17 +130,25 @@ pub struct BackupJob {
     pub outcome: Option<BackupEnd>,
     /// Stopping was asked for and is under way.
     pub stopping: bool,
-    /// The computer on the WLAN the backup goes to, or comes from, instead
-    /// of `place`.
+    /// The computer the backup goes to, or comes from, instead of `place`.
     pub computer: Option<Computer>,
 }
 
-/// A computer on the WLAN that takes a backup or serves one, as the page
-/// shows it while it waits for the computer.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What a computer that takes a backup or serves one is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComputerOn {
+    Cable,
+    Wlan,
+}
+
+/// A computer that takes a backup or serves one, as the page shows it while
+/// it waits for the computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Computer {
-    /// Where the phone listens, once it does, and the file the computer
-    /// takes, as `adb pull` names it; none where it serves one.
+    pub line: ComputerOn,
+    /// Where the phone listens on the WLAN, once it does, or nothing to say
+    /// once it waits on the cable; and the file the computer takes, as `adb
+    /// pull` names it; none where it serves one.
     pub listening: Option<String>,
     pub file: Option<String>,
     /// The computer takes the backup, or serves it: none is waited for.
@@ -170,8 +178,12 @@ pub enum BackupEnd {
     /// phone's files did not read.
     Saved { name: String, left_out: Vec<LeftOut> },
     /// A backup restored, but for what it held in the folders of users gone
-    /// since, which only the system makes: where those were.
-    Restored { unmade: Vec<String> },
+    /// since, which only the system makes: where those were; and where what
+    /// the modem's partitions held before is kept, where they were written.
+    Restored { unmade: Vec<String>, modem_kept: Option<String> },
+    /// The modem's partitions did not take the backup, as the system says
+    /// it, and hold what they did before: nothing on the phone changed.
+    PutBack(String),
     /// Stopped as asked: a backup stopped leaves nothing of itself, and a
     /// restore stops only while nothing is written.
     Stopped,
@@ -251,12 +263,13 @@ impl App {
         self.open(Screen::BackupJob);
     }
 
-    /// Backing up to a computer on the WLAN has begun, or restoring from
-    /// one: its page shows what to run on the computer, once the phone
-    /// listens.
-    pub fn backup_started_with_computer(&mut self, restore: bool) {
+    /// Backing up to a computer on `line` has begun, or restoring from one:
+    /// its page shows what to run on the computer, once the phone waits for
+    /// it.
+    pub fn backup_started_with_computer(&mut self, restore: bool, line: ComputerOn) {
         self.backup_started(restore, Place::Storage, restore);
-        self.state.backup_job.as_mut().expect("just begun").computer = Some(Computer::default());
+        let computer = Computer { line, listening: None, file: None, at_work: false, away: false, pairing: None };
+        self.state.backup_job.as_mut().expect("just begun").computer = Some(computer);
     }
 
     /// The computer of the work under way.
@@ -264,11 +277,11 @@ impl App {
         self.state.backup_job.as_mut().and_then(|job| job.computer.as_mut())
     }
 
-    /// The phone listens at `address` for the computer, which takes the
-    /// backup as `file`, or serves one where there is none.
-    pub fn backup_listening(&mut self, address: String, file: Option<String>) {
+    /// The phone waits for the computer, on the WLAN at `address`, which
+    /// takes the backup as `file`, or serves one where there is none.
+    pub fn backup_listening(&mut self, address: Option<String>, file: Option<String>) {
         if let Some(computer) = self.computer() {
-            (computer.listening, computer.file) = (Some(address), file);
+            (computer.listening, computer.file) = (Some(address.unwrap_or_default()), file);
             self.refresh();
         }
     }
@@ -806,7 +819,7 @@ mod tests {
         assert!(!stops(&mut app), "what has begun to be written is not stopped");
         app.key(Key::Back, 0);
         assert_eq!(app.screen(), Screen::BackupJob);
-        app.backup_ended(BackupEnd::Restored { unmade: vec!["/data/user/10".into()] }, 0);
+        app.backup_ended(BackupEnd::Restored { unmade: vec!["/data/user/10".into()], modem_kept: None }, 0);
         assert_eq!(tap_at(&mut app, &f, &i, Action::RebootTo(Target::System), 1000), vec![Effect::Reboot(Target::System)]);
     }
 
@@ -814,7 +827,9 @@ mod tests {
     fn drawn(app: &mut App, f: &Fonts, i: &DeviceInfo) -> Vec<String> {
         crate::canvas::watch_texts();
         app.frame(f, i);
-        crate::canvas::take_watched().drawn.into_iter().map(|d| d.text).collect()
+        let watched = crate::canvas::take_watched();
+        assert!(!watched.cut.iter().any(|t| t.starts_with("adb ")), "a command cut short cannot be typed: {:?}", watched.cut);
+        watched.drawn.into_iter().map(|d| d.text).collect()
     }
 
     /// Whether `text` is among what was drawn, however its lines broke.
@@ -831,12 +846,16 @@ mod tests {
             app.state.wlan = Some(connected("Ev"));
             app.refresh();
             let hits = app.frame(&f, &i).hits.clone();
-            assert!(!hits.iter().any(|h| matches!(h.action, Action::BackupToComputer | Action::RestoreFromComputer)), "{screen:?}");
-            let computer = app.state.lang.pick(texts::backup::COMPUTER);
-            assert!(!holds(&drawn(&mut app, &f, &i), computer), "{screen:?}");
-            assert!(app.act(Action::RestoreFromComputer, 0).is_empty());
-            app.act(Action::BackupToComputer, 0);
-            assert!(!app.state.backup_computer);
+            assert!(!hits.iter().any(|h| matches!(h.action, Action::BackupToComputer(_) | Action::RestoreFromComputer(_))), "{screen:?}");
+            for computer in [texts::backup::COMPUTER, texts::backup::COMPUTER_CABLE] {
+                let computer = app.state.lang.pick(computer);
+                assert!(!holds(&drawn(&mut app, &f, &i), computer), "{screen:?}");
+            }
+            for line in [ComputerOn::Cable, ComputerOn::Wlan] {
+                assert!(app.act(Action::RestoreFromComputer(line), 0).is_empty());
+                app.act(Action::BackupToComputer(line), 0);
+                assert_eq!(app.state.backup_computer, None);
+            }
         }
     }
 
@@ -848,17 +867,17 @@ mod tests {
         app.refresh();
         let unencrypted = app.state.lang.pick(texts::backup::MODEM_UNENCRYPTED);
         assert!(app.state.backup_parts()[MODEM_PART] && !holds(&drawn(&mut app, &f, &i), unencrypted), "on the phone, as ever");
-        tap(&mut app, &f, &i, Action::BackupToComputer);
+        tap(&mut app, &f, &i, Action::BackupToComputer(ComputerOn::Wlan));
         assert_eq!(app.state.backup_parts(), [true, true, false, false, false]);
         assert!(holds(&drawn(&mut app, &f, &i), unencrypted), "the row says why");
         tap(&mut app, &f, &i, Action::BackupPart(MODEM_PART));
-        tap(&mut app, &f, &i, Action::BackupToComputer);
+        tap(&mut app, &f, &i, Action::BackupToComputer(ComputerOn::Wlan));
         assert_eq!(app.state.backup_parts(), [true, true, false, false, true], "asked for, it goes");
         tap(&mut app, &f, &i, Action::BackupPart(MODEM_PART));
         assert!(app.state.backup[MODEM_PART], "what the settings keep is left alone");
         tap(&mut app, &f, &i, Action::BackupTo(Place::UsbDrive));
         assert_eq!(app.state.backup_parts(), [true, true, false, false, true], "and a USB drive's backup has it");
-        tap(&mut app, &f, &i, Action::BackupToComputer);
+        tap(&mut app, &f, &i, Action::BackupToComputer(ComputerOn::Wlan));
         assert!(!app.state.backup_parts()[MODEM_PART], "asked for afresh");
     }
 
@@ -867,24 +886,24 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Backup, W, H, PPD);
         app.state.computer_backup = true;
-        assert!(!app.frame(&f, &i).hits.iter().any(|h| h.action == Action::BackupToComputer), "no computer for a phone without a WLAN");
+        assert!(!app.frame(&f, &i).hits.iter().any(|h| h.action == Action::BackupToComputer(ComputerOn::Wlan)), "no computer for a phone without a WLAN");
         app.state.wlan = Some(joined("Ev", Joining::Joining));
         app.refresh();
-        tap(&mut app, &f, &i, Action::BackupToComputer);
-        assert!(app.state.backup_computer);
+        tap(&mut app, &f, &i, Action::BackupToComputer(ComputerOn::Wlan));
+        assert_eq!(app.state.backup_computer, Some(ComputerOn::Wlan));
         assert!(!app.frame(&f, &i).hits.iter().any(|h| h.action == Action::Toggle(Switch::Verify)), "nothing is kept on the phone to read back");
         assert!(swipe(&mut app, &f, &i, Confirm::Backup).is_empty(), "no address on the WLAN yet");
         app.state.wlan = Some(connected("Ev"));
         app.refresh();
         let fx = swipe(&mut app, &f, &i, Confirm::Backup);
         let address = std::net::Ipv4Addr::new(192, 168, 1, 23);
-        assert_eq!(fx, vec![Effect::BackupToComputer { parts: [true, true, false, false, false], address, compress: app.state.compress, name: None, note: None }]);
+        assert_eq!(fx, vec![Effect::BackupToComputer { parts: [true, true, false, false, false], address: Some(address), compress: app.state.compress, name: None, note: None }]);
 
-        app.backup_started_with_computer(false);
-        app.backup_listening("192.168.1.23:5555".into(), Some("skyward/2026-12-18_01-00-00.tar".into()));
+        app.backup_started_with_computer(false, ComputerOn::Wlan);
+        app.backup_listening(Some("192.168.1.23:5555".into()), Some("skyward/2026-12-18_01-00-00.tar".into()));
         let shown = drawn(&mut app, &f, &i);
         assert!(shown.iter().any(|t| t == "adb connect 192.168.1.23:5555"), "{shown:?}");
-        assert!(shown.iter().any(|t| t == "adb -s 192.168.1.23:5555 pull skyward/2026-12-18_01-00-00.tar"), "{shown:?}");
+        assert!(holds(&shown, "adb -s 192.168.1.23:5555 pull skyward/2026-12-18_01-00-00.tar"), "{shown:?}");
         app.backup_pair("70:9C:1C:DF".into(), "someone@computer".into(), 1000);
         assert!(drawn(&mut app, &f, &i).iter().any(|t| t.contains("70:9C:1C:DF")), "the key is shown to be told apart");
         assert_eq!(tap_at(&mut app, &f, &i, Action::Pair(true), 2000), vec![Effect::Pair(true)]);
@@ -904,17 +923,72 @@ mod tests {
     }
 
     #[test]
+    fn a_computer_on_the_cable_takes_a_backup_and_serves_it_with_no_wlan_and_no_key() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Backup, W, H, PPD);
+        app.state.computer_backup = true;
+        app.refresh();
+        tap(&mut app, &f, &i, Action::BackupToComputer(ComputerOn::Cable));
+        let l = app.state.lang;
+        assert!(!holds(&drawn(&mut app, &f, &i), l.pick(texts::backup::MODEM_UNENCRYPTED)), "nobody listens in on a cable");
+        let fx = swipe(&mut app, &f, &i, Confirm::Backup);
+        assert_eq!(fx, vec![Effect::BackupToComputer { parts: [true, true, false, false, true], address: None, compress: app.state.compress, name: None, note: None }], "the modem's too, as onto a USB drive");
+        app.backup_started_with_computer(false, ComputerOn::Cable);
+        app.backup_listening(None, Some("skyward/2026-12-18_01-00-00.tar".into()));
+        let shown = drawn(&mut app, &f, &i);
+        assert!(holds(&shown, "adb -d wait-for-recovery pull skyward/2026-12-18_01-00-00.tar"), "{shown:?}");
+        assert!(!shown.iter().any(|t| t.starts_with("adb connect")) && !holds(&shown, l.pick(texts::backup::job::WLAN_UNENCRYPTED)), "{shown:?}");
+        assert!(holds(&shown, l.pick(texts::backup::job::BACKUP_KEEP_CABLE)));
+
+        let mut app = App::new(Screen::Restore, W, H, PPD);
+        app.state.computer_backup = true;
+        app.refresh();
+        assert_eq!(tap(&mut app, &f, &i, Action::RestoreFromComputer(ComputerOn::Cable)), vec![Effect::RestoreFromComputer(None)]);
+        app.backup_started_with_computer(true, ComputerOn::Cable);
+        app.backup_listening(None, None);
+        let shown = drawn(&mut app, &f, &i);
+        assert!(holds(&shown, "adb -d wait-for-recovery sideload <file>.tar"), "{shown:?}");
+        app.backup_computer(false, 1000);
+        app.backup_found(found(Place::Storage, 1_792_348_260, [true, true, false, false, true]).held.unwrap(), 1000);
+        assert!(holds(&drawn(&mut app, &f, &i), l.pick(texts::backup::COMPUTER_CABLE)), "where it is");
+    }
+
+    #[test]
+    fn restoring_the_modem_says_what_becomes_of_the_phones_identity_and_where_what_it_held_is_kept() {
+        let (f, i) = (fonts(), info());
+        let mut app = opened(Screen::Restore, &f, &i);
+        (app.state.data_whole, app.state.modem_restored) = (true, true);
+        app.set_backups(vec![found(Place::UsbDrive, 1_792_348_260, [true, true, false, false, true])]);
+        tap(&mut app, &f, &i, Action::OpenBackup(0));
+        let l = app.state.lang;
+        let note = l.pick(texts::restore::EFS_NOTE);
+        assert!(!holds(&drawn(&mut app, &f, &i), note), "left to be chosen");
+        tap(&mut app, &f, &i, Action::RestorePart(MODEM_PART));
+        assert!(holds(&drawn(&mut app, &f, &i), note));
+        app.backup_started(true, Place::UsbDrive, true);
+        app.backup_plan(vec![("efs".into(), 100)]);
+        app.backup_at(BackupAt { item: 0, done: 50, of: 200, checking: false });
+        app.backup_ended(BackupEnd::PutBack("write efs: I/O error".into()), 0);
+        let shown = drawn(&mut app, &f, &i);
+        assert!(holds(&shown, l.pick(texts::backup::job::PUT_BACK)) && !holds(&shown, l.pick(texts::backup::job::PARTLY_WRITTEN)), "{shown:?}");
+        assert!(holds(&shown, "write efs: I/O error"));
+        let kept = "/cache/efs/efs-1.tar";
+        app.backup_ended(BackupEnd::Restored { unmade: Vec::new(), modem_kept: Some(kept.into()) }, 0);
+        assert!(holds(&drawn(&mut app, &f, &i), kept));
+    }
+
+    #[test]
     fn a_backup_a_computer_serves_is_chosen_from_as_one_found_and_going_back_lets_it_go() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Restore, W, H, PPD);
         app.state.computer_backup = true;
         app.state.wlan = Some(connected("Ev"));
         app.refresh();
-        assert_eq!(tap(&mut app, &f, &i, Action::RestoreFromComputer), vec![Effect::RestoreFromComputer(std::net::Ipv4Addr::new(192, 168, 1, 23))]);
-        app.backup_started_with_computer(true);
-        app.backup_listening("192.168.1.23:5555".into(), None);
+        assert_eq!(tap(&mut app, &f, &i, Action::RestoreFromComputer(ComputerOn::Wlan)), vec![Effect::RestoreFromComputer(Some(std::net::Ipv4Addr::new(192, 168, 1, 23)))]);
+        app.backup_started_with_computer(true, ComputerOn::Wlan);
+        app.backup_listening(Some("192.168.1.23:5555".into()), None);
         let shown = drawn(&mut app, &f, &i);
-        assert!(shown.iter().any(|t| t == "adb -s 192.168.1.23:5555 sideload <file>.tar"), "{shown:?}");
+        assert!(holds(&shown, "adb -s 192.168.1.23:5555 sideload <file>.tar"), "{shown:?}");
         app.backup_computer(false, 1000);
         let held = found(Place::Storage, 1_792_348_260, [true, true, false, false, true]).held.unwrap();
         app.backup_found(held, 1000);
@@ -931,15 +1005,15 @@ mod tests {
 
         // Another, let go of from its page.
         let mut app = App::new(Screen::Restore, W, H, PPD);
-        app.backup_started_with_computer(true);
+        app.backup_started_with_computer(true, ComputerOn::Wlan);
         app.backup_found(found(Place::Storage, 1_792_348_260, [true; 5]).held.unwrap(), 1000);
         assert_eq!(app.back(2000), vec![Effect::StopBackup]);
         assert_eq!(app.screen(), Screen::BackupJob);
         assert!(app.state.backup_job.as_ref().unwrap().stopping);
         // The computer going away while it is written asks for it again.
         let mut app = App::new(Screen::Restore, W, H, PPD);
-        app.backup_started_with_computer(true);
-        app.backup_listening("192.168.1.23:5555".into(), None);
+        app.backup_started_with_computer(true, ComputerOn::Wlan);
+        app.backup_listening(Some("192.168.1.23:5555".into()), None);
         app.backup_computer(true, 3000);
         let away = app.state.lang.pick(texts::backup::job::COMPUTER_AWAY);
         assert!(holds(&drawn(&mut app, &f, &i), away));

@@ -86,9 +86,12 @@ pub struct State {
     /// and the boot and system partitions with it; internal storage is in
     /// it, and it is not opened to be backed up or restored.
     pub data_whole: bool,
-    /// The device lets a computer on the WLAN take a backup and serve one
-    /// back.
+    /// The device lets a computer, on the cable or the WLAN, take a backup
+    /// and serve one back.
     pub computer_backup: bool,
+    /// The device restores the modem's partitions, with the phone's identity
+    /// in them, onto the phone they were backed up on.
+    pub modem_restored: bool,
     /// How many folders of its own the phone keeps logs in on the data
     /// partition, which erasing the logs takes in.
     pub phone_logs: usize,
@@ -122,10 +125,10 @@ pub struct State {
     pub backup: [bool; 5],
     /// Where a backup goes.
     pub backup_to: Place,
-    /// A backup goes to a computer on the WLAN instead, which takes it with
-    /// `adb pull`; chosen afresh each time, as the WLAN may not be there.
-    pub backup_computer: bool,
-    /// The modem's partitions go to the computer too, with the phone's IMEI
+    /// A backup goes to a computer on this line instead, which takes it with
+    /// `adb pull`; chosen afresh each time, as neither may be there.
+    pub backup_computer: Option<ComputerOn>,
+    /// The modem's partitions go to the computer on the WLAN too, with the phone's IMEI
     /// in them, which adb does not encrypt on its way: asked for each time,
     /// whatever [`State::backup`] says of a backup that stays with the phone.
     pub computer_modem: bool,
@@ -340,6 +343,7 @@ impl Default for State {
             cache_partition: false,
             data_whole: false,
             computer_backup: false,
+            modem_restored: false,
             phone_logs: 0,
             pattern: Vec::new(),
             confirm: 0.0,
@@ -355,7 +359,7 @@ impl Default for State {
             mount_failure: None,
             backup: [true, true, false, false, true],
             backup_to: Place::Storage,
-            backup_computer: false,
+            backup_computer: None,
             computer_modem: false,
             compress: false,
             verify: true,
@@ -547,8 +551,8 @@ impl State {
         matches!(&self.wlan, Some(Wlan { joined: Some(j), .. }) if matches!(j.stage, Joining::Connected(_)))
     }
 
-    /// Whether the backup being chosen from is one a computer on the WLAN
-    /// serves, which waits for what of it to restore.
+    /// Whether the backup being chosen from is one a computer serves, which
+    /// waits for what of it to restore.
     pub fn from_computer(&self) -> bool {
         self.backup_job.as_ref().is_some_and(|job| job.restore && job.computer.is_some() && job.outcome.is_none())
     }
@@ -556,7 +560,7 @@ impl State {
     /// The parts the backup made next takes, to where it goes.
     pub fn backup_parts(&self) -> [bool; 5] {
         let mut parts = self.backup;
-        if self.backup_computer {
+        if self.backup_computer == Some(ComputerOn::Wlan) {
             parts[super::backup::MODEM_PART] = self.computer_modem;
         }
         parts

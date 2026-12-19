@@ -14,7 +14,7 @@ use skyward_net::supplicant::Security;
 use skyward_net::wlan::{Bands, Joined, Link, Network, Power, Stage as Joining, Traffic, Wlan};
 use skyward_systems::{Named, Other, Overview, Who};
 use skyward_ui::app::{
-    Action, Adding, App, Asked, BackupAt, BackupEnd, BackupEntry, BackupField, BackupJob, BackupRefusal, Choice, Clip, Damage, Data, DownloadEnd,
+    Action, Adding, App, Asked, BackupAt, BackupEnd, BackupEntry, BackupField, BackupJob, BackupRefusal, Choice, Clip, ComputerOn, Damage, Data, DownloadEnd,
     DownloadJob, EraseStop, Field, FileKind, FileOp, FileRow, FileTask, FolderRefused, FsAction, FsRow, Have, Held, Install, ItemEnd, JobEnd,
     Keep, Key, Keys, LeftOut, LeftOutWhy, LogSources, Missing, MountFailure, MountRow, Naming, Part, PartKind, PartStop, Pick, Place, Region, Screen,
     SkywardEnd, SkywardJob, SkywardStage, Source, State,
@@ -643,7 +643,7 @@ fn main() -> Result<()> {
     let adding = |app: &mut App, name: &str, security: Security, field: Field, choosing: bool| {
         app.state.adding = Some(Adding { name: name.into(), security, field, choosing });
     };
-    let pages: [PageShot; 236] = [
+    let pages: [PageShot; 243] = [
         ("11-install-light-locked", Screen::Install, false, &|app| {
             app.state.data = Data::Locked { user: 0, keys: Keys::Digits, checking: false };
         }),
@@ -808,7 +808,35 @@ fn main() -> Result<()> {
         }),
         ("107-restore-job-light-done", Screen::BackupJob, false, &|app| {
             let unmade = vec!["/data/user/10".into(), "/data/user_de/10".into(), "/data/misc_ce/10".into()];
-            app.state.backup_job = job(true, plan(), None, Some(BackupEnd::Restored { unmade }))
+            app.state.backup_job = job(true, plan(), None, Some(BackupEnd::Restored { unmade, modem_kept: None }))
+        }),
+        ("107-restore-job-light-done-modem", Screen::BackupJob, false, &|app| {
+            let kept = Some("/cache/efs/efs-1.tar".into());
+            app.state.backup_job = job(true, plan(), None, Some(BackupEnd::Restored { unmade: Vec::new(), modem_kept: kept }))
+        }),
+        ("107-restore-job-light-put-back", Screen::BackupJob, false, &|app| {
+            let why = "write /dev/block/by-name/sec_efs: Input/output error (os error 5)".into();
+            app.state.backup_job = job(true, plan(), None, Some(BackupEnd::PutBack(why)))
+        }),
+        ("107-backup-job-light-cable", Screen::BackupJob, false, &|app| {
+            app.backup_started_with_computer(false, ComputerOn::Cable);
+            app.backup_listening(None, Some("skyward/2026-12-19_20-00-00.tar".into()))
+        }),
+        ("107-restore-job-dark-cable", Screen::BackupJob, true, &|app| {
+            app.backup_started_with_computer(true, ComputerOn::Cable);
+            app.backup_listening(None, None)
+        }),
+        ("107-backup-job-light-wlan", Screen::BackupJob, false, &|app| {
+            app.backup_started_with_computer(false, ComputerOn::Wlan);
+            app.backup_listening(Some("192.168.137.42:5555".into()), Some("skyward/2026-12-19_20-00-00.tar".into()))
+        }),
+        ("107-restore-job-light-wlan", Screen::BackupJob, false, &|app| {
+            app.backup_started_with_computer(true, ComputerOn::Wlan);
+            app.backup_listening(Some("192.168.137.42:5555".into()), None)
+        }),
+        ("107-backup-light-computer", Screen::Backup, false, &|app| {
+            (app.state.computer_backup, app.state.modem_restored) = (true, true);
+            app.state.backup_computer = Some(ComputerOn::Cable)
         }),
         ("108-restore-job-light-failed", Screen::BackupJob, false, &|app| {
             let at = Some(BackupAt { item: 8, done: 400_000_000, of: 1_405_968_384, checking: false });

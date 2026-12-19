@@ -263,9 +263,58 @@ pub fn put(guard: Guard) {
     *GUARD.write().expect("the guard's lock") = Some(Arc::new(guard));
 }
 
-/// Refuse a write to `path` where it reaches a partition held.
+/// Refuse a write to `path` where it reaches a partition held, and is not
+/// let be written for now ([`Let`]).
 pub fn check(path: &Path) -> Result<()> {
-    current().check(path)
+    let guard = current();
+    guard.check(path).or_else(|refused| {
+        let lets = !guard.read_only() && key(path).is_some_and(|k| LET.read().expect("the lock of what is let be written").contains(&k));
+        if lets { Ok(()) } else { Err(refused) }
+    })
+}
+
+/// The partitions held that are let be written for now.
+static LET: RwLock<Vec<Key>> = RwLock::new(Vec::new());
+
+/// Lets one partition the guard holds be written, for as long as this lives:
+/// the kernel's mark comes off it, and off it alone, and goes back on as
+/// this is let go, whatever came of the write. Only for putting back what a
+/// backup of the phone's identity holds, onto the phone it was made on.
+#[derive(Debug)]
+pub struct Let {
+    key: Key,
+    path: PathBuf,
+    /// Whether the kernel had it marked read-only.
+    marked: bool,
+}
+
+impl Let {
+    /// Let the partition at `path` be written. In read-only mode none is.
+    pub fn be_written(path: &Path) -> Result<Let> {
+        let guard = current();
+        guard.writes_allowed("writing a partition this recovery holds")?;
+        // One written through another path that reaches it is the same.
+        let Some(key) = key(path) else { bail!("there is no {}", path.display()) };
+        let marked = guard.held.contains_key(&key) && crate::read_only(path)?;
+        if marked {
+            crate::set_read_only(path, false)?;
+        }
+        LET.write().expect("the lock of what is let be written").push(key);
+        Ok(Let { key, path: path.to_path_buf(), marked })
+    }
+}
+
+impl Drop for Let {
+    fn drop(&mut self) {
+        let mut lets = LET.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = lets.iter().position(|k| *k == self.key) {
+            lets.swap_remove(at);
+        }
+        // Skyward's own writes are refused again by now, mark or none.
+        if self.marked && let Err(e) = crate::set_read_only(&self.path, true) {
+            eprintln!("{} was not marked read-only again: {e:#}", self.path.display());
+        }
+    }
 }
 
 /// Refuse to start `what` in read-only mode.

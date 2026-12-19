@@ -1062,17 +1062,18 @@ fn give(path: &Path, look: &Look) -> Result<()> {
 /// the owner, permissions and label it had: the recovery's logs, as
 /// Android's own recovery keeps them, the earlier ones and the last, each up
 /// to [`LOG_KEPT`]; the mark of an install cut off, which tells the next
-/// start that partitions may be half written; and a kernel update's way
-/// back, whole, which is of the boot partition and not of the data a reset
-/// erases, these two only on a phone whose configuration asks for a
+/// start that partitions may be half written; a kernel update's way back,
+/// whole, which is of the boot partition and not of the data a reset erases;
+/// and what the partitions of the phone's identity held before a restore
+/// wrote them, whole, which nobody else has: these only on a phone whose configuration asks for a
 /// careful reset (`[wipe] careful_reset`). A partition that no longer
 /// mounts has none to keep.
 pub fn remake_cache(entry: &Entry, filesystem: &str) -> Result<()> {
     remake_cache_keeping(entry, filesystem, device_wipe().careful_reset)
 }
 
-/// [`remake_cache`], keeping a kernel update's way back and the mark of an
-/// install cut off where `all`.
+/// [`remake_cache`], keeping a kernel update's way back, the phone's identity
+/// before a restore and the mark of an install cut off where `all`.
 fn remake_cache_keeping(entry: &Entry, filesystem: &str, all: bool) -> Result<()> {
     let at = Path::new(&entry.mount_point);
     let device = PathBuf::from(fstab::device(entry)?);
@@ -1112,14 +1113,14 @@ type Kept = Option<(Look, Vec<Log>)>;
 
 /// The folders kept on the cache partition on `device`, each by its name
 /// there, read with it mounted read-only at `at`: the recovery's logs, with
-/// the mark of an install cut off among them, and a kernel update's way
-/// back, these two only where `all`. Nothing in one the partition does not
+/// the mark of an install cut off among them, a kernel update's way back and
+/// the phone's identity before a restore, these only where `all`. Nothing in one the partition does not
 /// have, and in each where it does not mount.
-fn read_kept(device: &Path, at: &Path, all: bool) -> Result<[(&'static str, Kept); 2]> {
+fn read_kept(device: &Path, at: &Path, all: bool) -> Result<[(&'static str, Kept); 3]> {
     let mark = Path::new(skyward_install::unfinished::MARK);
     debug_assert_eq!(mark.parent(), Some(Path::new(CACHE_LOGS)), "the mark is among the logs");
     let mark = mark.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut kept = [(CACHE_LOGS, None), (crate::kupdate::FOLDER, None)];
+    let mut kept = [(CACHE_LOGS, None), (crate::kupdate::FOLDER, None), (crate::backup::IDENTITY_FOLDER, None)];
     if mount::is_mount_point(at)? {
         mount::umount(at)?;
     }
@@ -1132,6 +1133,7 @@ fn read_kept(device: &Path, at: &Path, all: bool) -> Result<[(&'static str, Kept
         kept[0].1 = read_folder(&at.join(CACHE_LOGS), |name| name.starts_with("last_") || name == "log" || (all && name == mark), Some(LOG_KEPT))?;
         if all {
             kept[1].1 = read_folder(&at.join(crate::kupdate::FOLDER), |_| true, None)?;
+            kept[2].1 = read_folder(&at.join(crate::backup::IDENTITY_FOLDER), |name| name.ends_with(".tar"), None)?;
         }
         if kept[1].1.is_some() {
             skyward_sys::kmsg("a kernel update's way back is kept on the cache partition made afresh")?;
@@ -1501,6 +1503,9 @@ mod tests {
         fs::create_dir(&way_back).unwrap();
         fs::write(way_back.join(crate::kupdate::BACKUP), vec![b'b'; LOG_KEPT + 1000]).unwrap();
         fs::write(way_back.join("pending"), b"release=4.19").unwrap();
+        let identity = at.join(crate::backup::IDENTITY_FOLDER);
+        fs::create_dir(&identity).unwrap();
+        fs::write(identity.join("efs-1.tar"), vec![b'e'; LOG_KEPT + 1000]).unwrap();
         fs::write(at.join("stray"), b"cached").unwrap();
         let labelled = label(&logs.join("last_log.1")).unwrap();
         mount::umount(&at).unwrap();
@@ -1524,6 +1529,8 @@ mod tests {
             let way_back = at.join(crate::kupdate::FOLDER);
             assert_eq!(fs::read(way_back.join(crate::kupdate::BACKUP)).unwrap().len(), LOG_KEPT + 1000, "a kernel's way back is kept whole");
             assert_eq!(fs::read(way_back.join("pending")).unwrap(), b"release=4.19");
+            let identity = fs::read(at.join(crate::backup::IDENTITY_FOLDER).join("efs-1.tar")).unwrap();
+            assert_eq!(identity.len(), LOG_KEPT + 1000, "and so is what the phone's identity was before a restore");
             let earlier = fs::metadata(logs.join("last_log.1")).unwrap();
             assert_eq!((earlier.uid(), earlier.gid(), earlier.mode() & 0o7777), (1000, 2001, 0o640));
             let folder = fs::metadata(&logs).unwrap();
@@ -1557,7 +1564,7 @@ mod tests {
         remake_cache_keeping(&cache.entry, "ext4", false).unwrap();
         let at = PathBuf::from(&cache.entry.mount_point);
         mount::mount(Path::new(&cache.device), &at, "ext4", &[]).unwrap();
-        assert!(!at.join(skyward_install::unfinished::MARK).exists() && !at.join(crate::kupdate::FOLDER).exists(), "as it always has");
+        assert!(!at.join(skyward_install::unfinished::MARK).exists() && !at.join(crate::kupdate::FOLDER).exists() && !at.join(crate::backup::IDENTITY_FOLDER).exists(), "as it always has");
         assert!(at.join(CACHE_LOGS).join("log").exists());
         mount::umount(&at).unwrap();
         drop(cache.held);

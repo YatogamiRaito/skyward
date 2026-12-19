@@ -272,6 +272,19 @@ pub struct Backup {
     /// own identity, and the sensors' calibration.
     #[serde(default)]
     pub efs: Vec<String>,
+    /// Whether a backup of the partitions in `efs` goes back onto the phone
+    /// it was made on, all of them together, though the recovery holds them
+    /// against every other write ([`Partitions::protected`]). Off, a backup
+    /// holds them, and a restore refuses those the recovery holds.
+    #[serde(default)]
+    pub efs_restore: bool,
+    /// With `efs_restore`, the partitions of the phone's identity that a
+    /// backup of `efs` takes along and a restore never writes, such as those
+    /// the bootloader and the secure world keep their own records in: of use
+    /// only to who repairs the phone by hand. One the phone has not got is
+    /// left out.
+    #[serde(default)]
+    pub efs_kept: Vec<String>,
     /// Folders in the data partition, from its top, that the phone's own
     /// secure world keeps in step with itself, as its own storage and the
     /// fingerprint templates: an older copy written back would not open.
@@ -297,9 +310,9 @@ pub struct Backup {
     /// otherwise writes nothing.
     #[serde(default)]
     pub data_whole_keys: Vec<String>,
-    /// Whether a computer on the WLAN may take a backup with `adb pull`, and
-    /// serve one back with `adb sideload`, where the recovery brings the
-    /// WLAN up. Off, the backup and restore pages offer the phone's own
+    /// Whether a computer may take a backup with `adb pull`, and serve one
+    /// back with `adb sideload`: over the cable, and over the WLAN where the
+    /// recovery brings it up. Off, the backup and restore pages offer the phone's own
     /// storage and USB drives alone, as before.
     #[serde(default)]
     pub computer: bool,
@@ -1236,14 +1249,19 @@ mod tests {
         assert!(cfg.backup.data_whole);
         assert_eq!(cfg.backup.data_whole_keys, ["keydata", "keyrefuge", "keystore"]);
         assert!(cfg.backup.computer && cfg.keep_last_start);
+        assert!(cfg.backup.efs_restore);
+        for name in &cfg.backup.efs_kept {
+            assert!(!cfg.backup.efs.contains(name) && !cfg.partitions.writable.contains(name), "{name} is only kept");
+        }
         let plain = DeviceConfig::parse("[device]\ncodename = \"x\"\n").unwrap();
         assert!(plain.backup.system_images.is_empty() && !plain.backup.data_whole && plain.backup.data_whole_keys.is_empty());
-        assert!(!plain.backup.computer, "no computer on the WLAN where the device does not ask for one");
+        assert!(!plain.backup.computer, "no computer where the device does not ask for one");
+        assert!(!plain.backup.efs_restore && plain.backup.efs_kept.is_empty(), "what the recovery holds stays held");
         assert!(!plain.keep_last_start, "nothing kept of the last start where it does not either");
         for xiaomi in [include_str!("../../../devices/houji.toml"), include_str!("../../../devices/shennong.toml")] {
             let cfg = DeviceConfig::parse(xiaomi).unwrap();
             assert!(cfg.backup.system_images.is_empty() && !cfg.backup.data_whole, "file by file, as before");
-            assert!(!cfg.backup.computer && !cfg.keep_last_start, "the storage and USB drives, and nothing kept, as before");
+            assert!(!cfg.backup.computer && !cfg.backup.efs_restore && !cfg.keep_last_start, "the storage and USB drives, and nothing kept, as before");
         }
         assert!(DeviceConfig::parse("[device]\ncodename = \"x\"\n[backup]\ndata_whole_keys = [\"k\"]\n").is_err(), "keys only with the data partition whole");
         assert!(DeviceConfig::parse("[device]\ncodename = \"x\"\n[backup]\nsystem_images = [\"a/b\"]\n").is_err());

@@ -109,6 +109,8 @@ impl LoopPhone {
             system: Some("G780GXXSHEYJ1".into()),
             android: Some("17".into()),
             efs: named(&LOOP_EFS),
+            efs_restore: true,
+            efs_kept: named(&["keystore", "not on this phone"]),
             skipped: Vec::new(),
             system_images: named(&["prism"]),
             data_whole: true,
@@ -126,6 +128,8 @@ impl LoopPhone {
             skipped: Vec::new(),
             system_images: vec!["prism".into()],
             data_whole: true,
+            efs: LOOP_EFS.map(String::from).to_vec(),
+            efs_restore: true,
             phone: self.is(),
             detach: Box::new(|| Ok(())),
         }
@@ -168,7 +172,7 @@ fn on_loop_devices_a_phone_backed_up_whole_comes_back_bit_for_bit() {
     let manifest = Manifest::read(&folder).unwrap();
     assert_eq!(manifest.format, skyward_backup::FORMAT_WITH_WHOLE_DATA);
     let names: Vec<&str> = manifest.items.iter().map(|i| i.name.as_str()).collect();
-    assert_eq!(names, ["boot", "dtbo", "vbmeta", "recovery", "super", "prism", "userdata", "metadata", "efs", "sec_efs"]);
+    assert_eq!(names, ["boot", "dtbo", "vbmeta", "recovery", "super", "prism", "userdata", "metadata", "efs", "sec_efs", "keystore"]);
     let data = &manifest.items[6].stored;
     assert!(data.compressed && data.stored * 2 < data.size, "what the data partition does not hold takes next to nothing: {} of {}", data.stored, data.size);
 
@@ -186,7 +190,7 @@ fn on_loop_devices_a_phone_backed_up_whole_comes_back_bit_for_bit() {
         }
     };
     let gone = restore(phone.restore("whole"), &tell, &GO_ON).unwrap();
-    assert!(gone.is_empty());
+    assert!(gone.unmade.is_empty() && gone.identity_kept.is_none());
     back_as_it_was(&phone, &before);
     assert_eq!(phone.cut_off(), None, "and the mark is gone");
     let phases = phases.into_inner();
@@ -298,6 +302,156 @@ fn on_loop_devices_a_backup_that_would_not_open_or_is_damaged_writes_nothing() {
     mount::mount_ro(&partition("metadata"), Path::new("/metadata")).unwrap();
 }
 
+/// The partitions of the phone's identity held as a phone's are, against
+/// Skyward's writes and the kernel's, until this is let go.
+struct HeldBack;
+
+const HELD: [&str; 3] = ["efs", "sec_efs", "keystore"];
+
+impl HeldBack {
+    fn hold() -> HeldBack {
+        use skyward_block::guard;
+        let names = HELD.map(String::from);
+        guard::put(guard::Guard::new(Path::new(BY_NAME), &names));
+        assert_eq!(guard::mark(&guard::current()), [""; 0]);
+        HeldBack
+    }
+
+    /// All are still held, each by both.
+    fn holds(&self) {
+        for name in HELD {
+            let device = partition(name);
+            assert!(skyward_block::read_only(&device).unwrap() && skyward_block::guard::check(&device).is_err(), "{name}");
+            let written = OpenOptions::new().write(true).open(&device).and_then(|mut f| f.write_all(&[0; 4096]).and_then(|()| f.sync_all()));
+            assert!(written.is_err(), "{name} takes a write from anything else");
+        }
+    }
+}
+
+impl Drop for HeldBack {
+    fn drop(&mut self) {
+        skyward_block::guard::put(skyward_block::guard::Guard::default());
+        for name in HELD {
+            skyward_block::set_read_only(partition(name), false).unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "runs on the phone scripts/loop-phone.sh makes of files"]
+fn on_loop_devices_the_phones_identity_goes_back_whole_onto_its_phone_alone_or_not_at_all() {
+    let phone = LoopPhone::open();
+    let only = [false, false, false, false, true];
+    let before = phone.sums();
+    let task = BackupTask { parts: only, ..phone.backup("identity") };
+    let (folder, _) = backup(task, &unheard, &GO_ON).unwrap();
+    let manifest = Manifest::read(&folder).unwrap();
+    assert_eq!(manifest.format, FORMAT, "a recovery before this reads it, and refuses what it holds");
+    assert_eq!(manifest.phone.as_ref().map(|p| p.serial.as_str()), Some("R58LOOP0001"));
+    assert_eq!(manifest.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["efs", "sec_efs", "keystore"]);
+
+    // The phone as it lost its network, its boot partition another since.
+    for name in ["efs", "sec_efs", "keystore", "boot"] {
+        phone.hold(name, 60);
+    }
+    let lost = phone.sums();
+    let held = HeldBack::hold();
+    held.holds();
+    let asks = || RestoreTask { parts: only, ..phone.restore("identity") };
+    let refused = |t: RestoreTask| restore(t, &unheard, &GO_ON).unwrap_err();
+
+    let mut other = asks();
+    other.phone.serial = Some("R58LOOP0002".into());
+    assert!(matches!(refused(other).downcast_ref(), Some(Refusal::OtherPhone(of)) if of == "r8q R58LOOP0001"));
+    let mut nameless = asks();
+    nameless.phone.serial = None;
+    assert!(format!("{:#}", refused(nameless)).contains("serial number"));
+    let plain = RestoreTask { efs_restore: false, ..asks() };
+    assert!(matches!(refused(plain).downcast_ref(), Some(Refusal::Held(name)) if name == "efs"), "a phone that does not ask for it");
+    let more = RestoreTask { efs: ["efs", "sec_efs", "keydata"].map(String::from).to_vec(), ..asks() };
+    assert!(format!("{:#}", refused(more)).contains("whole or not at all"));
+    let unsaid = Manifest { phone: None, ..manifest.clone() };
+    let why = restore_from(asks(), &folder, &unsaid, &unheard, &GO_ON).unwrap_err();
+    assert!(format!("{why:#}").contains("does not say which phone"), "{why:#}");
+    // A backup that calls another partition the phone's identity.
+    let mut made_up = manifest.clone();
+    made_up.items[2].name = "boot".into();
+    let nothing = [made_up.items[2].clone()].to_vec();
+    let why = restore_from(asks(), &folder, &Manifest { items: nothing, ..made_up }, &unheard, &GO_ON).unwrap_err();
+    assert!(format!("{why:#}").contains("nothing chosen"), "{why:#}");
+    assert_eq!((phone.sums(), phone.cut_off()), (lost.clone(), None), "nothing was written");
+    assert!(!Path::new("/cache/efs").exists());
+
+    // The storage fails in the middle of the second.
+    *identity::tests::FAILS.lock().unwrap() = Some(partition("sec_efs"));
+    let why = refused(asks());
+    assert!(why.is::<identity::PutBack>(), "{why:#}");
+    assert_eq!((phone.sums(), phone.cut_off()), (lost.clone(), None), "both hold what they did, and no restore is left to finish");
+    held.holds();
+
+    let restored = restore(asks(), &|event| {
+        if let Event::At { checking: false, .. } = event {
+            assert!(phone.cut_off().is_some_and(|mark| mark.contains("past=system")), "no system installed makes these whole");
+        }
+    }, &GO_ON).unwrap();
+    assert_eq!(restored.identity_kept.as_deref(), Some(Path::new("/cache/efs/efs-2.tar")), "beside the one of the time before");
+    held.holds();
+    let sum = |sums: &[(String, String)], name: &str| sums.iter().find(|(n, _)| n == name).unwrap().1.clone();
+    let now = phone.sums();
+    for (name, is) in &now {
+        let from = if LOOP_EFS.contains(&name.as_str()) { &before } else { &lost };
+        assert_eq!(*is, sum(from, name), "{name}");
+    }
+    assert_eq!(phone.cut_off(), None);
+
+    let again = restore(asks(), &unheard, &GO_ON).unwrap();
+    assert!(again.identity_kept.is_none(), "what is there already is neither kept nor written");
+    assert!(!Path::new("/cache/efs/efs-3.tar").exists());
+
+    // What they held before the restore goes back from the file kept, as it
+    // does where a computer serves it.
+    let kept = Packed::read(File::open("/cache/efs/efs-2.tar").unwrap()).unwrap();
+    let manifest = kept.manifest().clone();
+    restore_from(asks(), &kept, &manifest, &unheard, &GO_ON).unwrap();
+    assert_eq!(phone.sums(), lost);
+    // The first is never let go, nor are the last ones.
+    for n in 0..3 {
+        restore(asks(), &unheard, &GO_ON).unwrap();
+        let back = Packed::read(File::open("/cache/efs/efs-1.tar").unwrap()).unwrap();
+        let manifest = back.manifest().clone();
+        restore_from(asks(), &back, &manifest, &unheard, &GO_ON).unwrap();
+        assert_eq!(phone.sums(), lost, "{n}");
+    }
+    let mut names: Vec<String> = fs::read_dir("/cache/efs").unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["efs-1.tar", "efs-7.tar", "efs-8.tar", "efs-9.tar"]);
+
+    // With the rest of a backup, it goes first: where it does not, nothing
+    // else is begun.
+    drop(held);
+    let before = phone.sums();
+    let all = [true, true, true, false, true];
+    backup(phone.backup("whole again"), &unheard, &GO_ON).unwrap();
+    phone.changes();
+    LOOP_EFS.iter().for_each(|name| phone.hold(name, 61));
+    let changed = phone.sums();
+    let held = HeldBack::hold();
+    *identity::tests::FAILS.lock().unwrap() = Some(partition("efs"));
+    let why = refused(RestoreTask { parts: all, ..phone.restore("whole again") });
+    assert!(why.is::<identity::PutBack>(), "{why:#}");
+    assert_eq!((phone.sums(), phone.cut_off()), (changed.clone(), None));
+    // The mark of a restore cut off before outlives one that came to nothing.
+    unfinished::put_back(Path::new("/cache"), unfinished::RESTORE_MARK, "what=restore\npast=system\n").unwrap();
+    *identity::tests::FAILS.lock().unwrap() = Some(partition("efs"));
+    assert!(refused(RestoreTask { parts: all, ..phone.restore("whole again") }).is::<identity::PutBack>());
+    assert_eq!((phone.sums(), phone.cut_off().as_deref()), (changed, Some("what=restore\npast=system\n")));
+    restore(RestoreTask { parts: all, ..phone.restore("whole again") }, &unheard, &GO_ON).unwrap();
+    back_as_it_was(&phone, &before);
+    held.holds();
+    assert_eq!(phone.cut_off(), None);
+    mount::mount_ro(&partition("metadata"), Path::new("/metadata")).unwrap();
+}
+
 /// The computer scripts/loop-phone.sh runs adb on: what it is to run is
 /// left in its folder, and what came of it found there.
 struct Adb {
@@ -335,7 +489,7 @@ impl Adb {
 /// What `event` tells, in a few words.
 fn told(event: &Event) -> String {
     match event {
-        Event::Listening { address, file } => format!("listening at {address} for {file:?}"),
+        Event::Listening { address, file } => format!("listening at {address:?} for {file:?}"),
         Event::Pair { fingerprint, .. } => format!("a computer asks with {fingerprint}"),
         Event::AtWork => "the computer is at work".into(),
         Event::Away => "the computer went away".into(),
@@ -377,7 +531,7 @@ fn on_loop_devices_a_computer_takes_a_backup_with_adb_and_gives_it_back() {
     let (phone, adb) = (LoopPhone::open(), Adb { at: at.into(), run: Cell::new(0) });
     let before = phone.sums();
     const AT: &str = "127.0.0.1:5599";
-    let address: SocketAddr = AT.parse().unwrap();
+    let address = Reach::Wlan(AT.parse().unwrap());
     let file = "2026-12-18_01-00-00.tar";
 
     // Nothing goes into a folder on the phone.
@@ -386,7 +540,7 @@ fn on_loop_devices_a_computer_takes_a_backup_with_adb_and_gives_it_back() {
     let (mut pulls, mut asked) = (None, 0);
     let end = to_the_end(&worker, |event| match event {
         Event::Listening { address, file: Some(path) } => {
-            assert_eq!((address.as_str(), path.as_str()), (AT, &*format!("skyward/{file}")));
+            assert_eq!((address.as_deref(), path.as_str()), (Some(AT), &*format!("skyward/{file}")));
             let (rc, said) = adb.ended(adb.runs(&["connect", AT]));
             assert_eq!(rc, 0, "{said}");
             pulls = Some(adb.runs(&["-s", AT, "wait-for-recovery", "pull", path]));
@@ -425,7 +579,7 @@ fn on_loop_devices_a_computer_takes_a_backup_with_adb_and_gives_it_back() {
         Event::Pair { .. } => panic!("the computer was let in before"),
         Event::Found(manifest) => {
             assert_eq!(manifest.name.as_deref(), Some("before the update"));
-            assert_eq!(manifest.items.len(), 10);
+            assert_eq!(manifest.items.len(), 11);
             worker.choose([true, true, true, false, false]);
         }
         Event::Plan(plan) => names = plan.iter().map(|(name, _)| name.clone()).collect(),
@@ -441,7 +595,7 @@ fn on_loop_devices_a_computer_takes_a_backup_with_adb_and_gives_it_back() {
         _ => {}
     });
     match end {
-        End::Restored { unmade } => assert!(unmade.is_empty()),
+        End::Restored(restored) => assert!(restored.unmade.is_empty()),
         End::Failed(why) => panic!("{why}"),
         _ => panic!("not restored, though it was being written"),
     }

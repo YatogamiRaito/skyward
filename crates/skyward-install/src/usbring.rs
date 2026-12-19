@@ -2,6 +2,7 @@
 //! waiting on it at once, the way adbd does (eight of 16 KiB): the USB
 //! controller then always has somewhere to put what the computer sends,
 //! and the bus does not wait on the phone between one read and the next.
+//! [`Writes`] writes the bulk in endpoint the same way.
 //!
 //! What comes back is given in the order the requests went, whatever order
 //! the kernel says they ended in. The kernel's side is behind [`Queue`], so
@@ -26,17 +27,19 @@ const TICK: Duration = Duration::from_millis(20);
 /// the kernel ends them as soon as it cancels them.
 const DRAIN_TICKS: usize = 250;
 
-/// The kernel's asynchronous reads.
+/// The kernel's asynchronous reads, or its writes.
 pub trait Queue {
-    /// Start reading up to `len` bytes into `buf` for `slot`.
+    /// Start reading up to `len` bytes into `buf` for `slot`, or writing
+    /// the `len` bytes there.
     ///
     /// # Safety
-    /// The bytes at `buf` stay in place until the read has ended.
+    /// The bytes at `buf` stay in place until the request has ended.
     unsafe fn submit(&mut self, slot: usize, buf: *mut u8, len: usize) -> io::Result<()>;
-    /// The reads that ended within `wait`: each slot, and the bytes read
-    /// or an error number below zero.
+    /// The requests that ended within `wait`: each slot, and the bytes
+    /// that went or an error number below zero.
     fn ended(&mut self, wait: Duration) -> io::Result<Vec<(usize, i64)>>;
-    /// Ask the read for `slot` to end at once; it ends as any other does.
+    /// Ask the request for `slot` to end at once; it ends as any other
+    /// does.
     fn cancel(&mut self, slot: usize);
 }
 
@@ -47,6 +50,8 @@ pub trait Gate {
     fn ready(&self) -> io::Result<()>;
     /// The function went away before it was heard of: a moment for that.
     fn settle(&self);
+    /// The computer took some of what is being written.
+    fn moved(&self) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -196,10 +201,216 @@ impl<Q: Queue> Drop for Ring<Q> {
     }
 }
 
+/// Writing the bulk in endpoint with several requests waiting on it at
+/// once. A plain write is copied by the kernel into one stretch of memory
+/// as long as it is, and waits in the kernel until the computer has taken
+/// all of it, whatever becomes of the computer: good for the few bytes an
+/// install answers with, and no way to send a computer a whole phone. Here
+/// what is written goes in pieces as adbd's does, whether to go on waiting
+/// is asked between them, and a write given up takes back what the
+/// computer has not taken. The queue is declared first, as [`Ring`]'s is.
+pub struct Writes<Q: Queue> {
+    queue: Q,
+    bufs: Vec<Box<[u8]>>,
+    /// How much each slot writes, of those under way.
+    flying: [Option<usize>; DEPTH],
+}
+
+impl<Q: Queue> Writes<Q> {
+    pub fn new(queue: Q) -> Writes<Q> {
+        Writes { queue, bufs: (0..DEPTH).map(|_| vec![0u8; READ_SIZE].into_boxed_slice()).collect(), flying: [None; DEPTH] }
+    }
+
+    /// Write `data`, until the computer has taken all of it. One that
+    /// fails has sent some of it or none: the computer cannot make sense of
+    /// what follows on the same connection, which is taken to be gone.
+    pub fn write(&mut self, data: &[u8], gate: &impl Gate) -> io::Result<()> {
+        let written = self.pieces(data, gate);
+        if written.is_err() {
+            self.abort();
+        }
+        written
+    }
+
+    fn pieces(&mut self, data: &[u8], gate: &impl Gate) -> io::Result<()> {
+        let mut pieces = data.chunks(READ_SIZE).peekable();
+        loop {
+            while let Some(slot) = self.flying.iter().position(Option::is_none)
+                && let Some(piece) = pieces.next()
+            {
+                self.bufs[slot][..piece.len()].copy_from_slice(piece);
+                let buf = self.bufs[slot].as_mut_ptr();
+                // SAFETY: the buffer is boxed and lives as long as this,
+                // whose queue ends every write before the buffers go.
+                unsafe { self.queue.submit(slot, buf, piece.len())? };
+                self.flying[slot] = Some(piece.len());
+            }
+            if self.flying == [None; DEPTH] {
+                return Ok(());
+            }
+            let ended = self.queue.ended(TICK)?;
+            let some = !ended.is_empty();
+            let mut went = Ok(());
+            for (slot, res) in ended {
+                let len = self.flying[slot].take();
+                if went.is_ok() && len.is_some_and(|len| res != len as i64) {
+                    went = Err(match -res {
+                        // The function is gone, or was not there yet: either
+                        // way the pieces after this one may have gone
+                        // without it.
+                        e if e == i64::from(libc::ESHUTDOWN) || e == i64::from(libc::EAGAIN) => ErrorKind::ConnectionAborted.into(),
+                        e if e > 0 => io::Error::from_raw_os_error(e as i32),
+                        _ => ErrorKind::WriteZero.into(),
+                    });
+                }
+            }
+            went?;
+            if some {
+                gate.moved();
+            }
+            // What the computer took to its end has gone, whether or not
+            // there is still to be waited: how the work ended is said with
+            // a last few bytes once it is stopped.
+            if self.flying != [None; DEPTH] || pieces.peek().is_some() {
+                gate.ready()?;
+            }
+        }
+    }
+
+    /// Take back every write the computer has not taken, and wait for them
+    /// to end, so that none of them goes to who connects next.
+    fn abort(&mut self) {
+        for slot in (0..DEPTH).filter(|&slot| self.flying[slot].is_some()) {
+            self.queue.cancel(slot);
+        }
+        for _ in 0..DRAIN_TICKS {
+            if self.flying == [None; DEPTH] {
+                return;
+            }
+            let Ok(ended) = self.queue.ended(TICK) else { return };
+            ended.into_iter().for_each(|(slot, _)| self.flying[slot] = None);
+        }
+    }
+}
+
+impl<Q: Queue> Drop for Writes<Q> {
+    fn drop(&mut self) {
+        for slot in (0..DEPTH).filter(|&slot| self.flying[slot].is_some()) {
+            self.queue.cancel(slot);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    /// The endpoint written to: the computer takes the pieces in the order
+    /// they went, `takes` of them before it takes no more.
+    #[derive(Default)]
+    struct Taker {
+        took: Vec<u8>,
+        waiting: VecDeque<(usize, Vec<u8>)>,
+        takes: Option<usize>,
+        /// Fail the piece that comes after as many as this with the error.
+        fail: Option<(usize, i32)>,
+        cancelled: Vec<(usize, i64)>,
+        most_waiting: usize,
+        sizes: Vec<usize>,
+    }
+
+    impl Queue for Taker {
+        unsafe fn submit(&mut self, slot: usize, buf: *mut u8, len: usize) -> io::Result<()> {
+            self.waiting.push_back((slot, unsafe { std::slice::from_raw_parts(buf, len) }.to_vec()));
+            self.most_waiting = self.most_waiting.max(self.waiting.len());
+            self.sizes.push(len);
+            Ok(())
+        }
+
+        fn ended(&mut self, _wait: Duration) -> io::Result<Vec<(usize, i64)>> {
+            let mut ended = std::mem::take(&mut self.cancelled);
+            if self.takes == Some(0) {
+                return Ok(ended);
+            }
+            if let Some((slot, piece)) = self.waiting.pop_front() {
+                self.takes = self.takes.map(|n| n - 1);
+                match &mut self.fail {
+                    Some((0, errno)) => ended.push((slot, -i64::from(*errno))),
+                    fail => {
+                        if let Some((left, _)) = fail {
+                            *left -= 1;
+                        }
+                        ended.push((slot, piece.len() as i64));
+                        self.took.extend(piece);
+                    }
+                }
+            }
+            Ok(ended)
+        }
+
+        fn cancel(&mut self, slot: usize) {
+            if let Some(at) = self.waiting.iter().position(|(s, _)| *s == slot) {
+                self.waiting.remove(at);
+                self.cancelled.push((slot, -i64::from(libc::ECONNRESET)));
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_written_goes_in_order_in_pieces_several_at_once() {
+        let mut writes = Writes::new(Taker::default());
+        let gate = Open::new();
+        let mut sent = Vec::new();
+        for (i, len) in [24, 1 << 20, 24, 0, READ_SIZE, READ_SIZE + 1, 24].into_iter().enumerate() {
+            let data = bytes(len, i as u8);
+            writes.write(&data, &gate).unwrap();
+            sent.extend(data);
+        }
+        assert!(writes.queue.took == sent);
+        assert_eq!(writes.queue.most_waiting, DEPTH);
+        assert!(writes.queue.sizes.iter().all(|&n| n > 0 && n <= READ_SIZE), "none longer than the kernel finds in one stretch");
+    }
+
+    #[test]
+    fn a_write_the_computer_does_not_take_is_taken_back_once_waiting_is_given_up() {
+        for why in [ErrorKind::Interrupted, ErrorKind::ConnectionAborted] {
+            let mut writes = Writes::new(Taker { takes: Some(3), ..Taker::default() });
+            // Waiting goes on for a while, and then is given up.
+            struct Patience(Cell<usize>, ErrorKind, Cell<usize>);
+            impl Gate for Patience {
+                fn ready(&self) -> io::Result<()> {
+                    self.0.set(self.0.get().saturating_sub(1));
+                    if self.0.get() == 0 { Err(self.1.into()) } else { Ok(()) }
+                }
+                fn settle(&self) {}
+                fn moved(&self) {
+                    self.2.set(self.2.get() + 1);
+                }
+            }
+            let gate = Patience(Cell::new(20), why, Cell::new(0));
+            assert_eq!(writes.write(&bytes(1 << 20, 1), &gate).unwrap_err().kind(), why);
+            assert_eq!(gate.2.get(), 3, "told of each piece taken");
+            assert!(writes.queue.waiting.is_empty() && writes.flying == [None; DEPTH], "nothing left for who comes next");
+            writes.queue.takes = None;
+            writes.queue.took.clear();
+            writes.write(b"next", &Open::new()).unwrap();
+            assert_eq!(writes.queue.took, b"next");
+        }
+    }
+
+    #[test]
+    fn the_cable_out_or_a_failure_in_a_write_ends_it_with_nothing_left_waiting() {
+        for (errno, kind) in [(libc::ESHUTDOWN, Some(ErrorKind::ConnectionAborted)), (libc::EAGAIN, Some(ErrorKind::ConnectionAborted)), (libc::EIO, None)] {
+            let mut writes = Writes::new(Taker { fail: Some((2, errno)), ..Taker::default() });
+            let why = writes.write(&bytes(20 * READ_SIZE, 1), &Open::new()).unwrap_err();
+            match kind {
+                Some(kind) => assert_eq!(why.kind(), kind),
+                None => assert_eq!(why.raw_os_error(), Some(errno)),
+            }
+            assert!(writes.queue.waiting.is_empty() && writes.flying == [None; DEPTH]);
+        }
+    }
 
     /// The endpoint: what the computer sends, cut into the transfers it
     /// ends on, filled into the reads in the order they went; their ends

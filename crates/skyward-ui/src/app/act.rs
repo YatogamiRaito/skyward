@@ -354,7 +354,7 @@ impl App {
                     self.refresh();
                 }
             }
-            Action::BackupPart(MODEM_PART) if self.state.backup_computer => {
+            Action::BackupPart(MODEM_PART) if self.state.backup_computer == Some(ComputerOn::Wlan) => {
                 self.state.computer_modem = !self.state.computer_modem;
                 self.refresh();
             }
@@ -364,14 +364,14 @@ impl App {
             }
             Action::BackupTo(place) => {
                 self.state.backup_to = place;
-                self.state.backup_computer = false;
+                self.state.backup_computer = None;
                 self.refresh();
             }
             // Only where the device offers it: its rows show nowhere else.
-            Action::BackupToComputer if !self.state.computer_backup => {}
-            Action::BackupToComputer => {
-                if !self.state.backup_computer {
-                    (self.state.backup_computer, self.state.computer_modem) = (true, false);
+            Action::BackupToComputer(_) if !self.state.computer_backup => {}
+            Action::BackupToComputer(line) => {
+                if self.state.backup_computer != Some(line) {
+                    (self.state.backup_computer, self.state.computer_modem) = (Some(line), false);
                 }
                 self.refresh();
             }
@@ -380,9 +380,10 @@ impl App {
                 let entry = self.state.backups[i].clone();
                 self.show_backup(entry);
             }
-            Action::RestoreFromComputer if !self.state.computer_backup => {}
-            Action::RestoreFromComputer => match self.state.wlan_address() {
-                Some(address) => return vec![Effect::RestoreFromComputer(address)],
+            Action::RestoreFromComputer(_) if !self.state.computer_backup => {}
+            Action::RestoreFromComputer(ComputerOn::Cable) => return vec![Effect::RestoreFromComputer(None)],
+            Action::RestoreFromComputer(ComputerOn::Wlan) => match self.state.wlan_address() {
+                Some(address) => return vec![Effect::RestoreFromComputer(Some(address))],
                 None => self.say(l.pick(texts::update::WLAN_FIRST), now),
             },
             Action::RestorePart(k) => {
@@ -924,8 +925,8 @@ impl App {
                     Some(texts::toast::CHOOSE_BACKUP)
                 } else if ((parts[DATA_PART] && !s.data_whole) || parts[MEDIA_PART]) && s.data != Data::Open {
                     Some(texts::toast::DECRYPT_TO_BACK_UP)
-                } else if s.backup_computer {
-                    s.wlan_address().is_none().then_some(texts::update::WLAN_FIRST)
+                } else if let Some(line) = s.backup_computer {
+                    (line == ComputerOn::Wlan && s.wlan_address().is_none()).then_some(texts::update::WLAN_FIRST)
                 } else if s.place_open(s.backup_to) {
                     None
                 } else {
@@ -937,8 +938,11 @@ impl App {
                     })
                 };
                 let (name, note) = (s.backup_name.clone(), s.backup_note.clone());
-                let backup = match s.wlan_address().filter(|_| s.backup_computer) {
-                    Some(address) => Effect::BackupToComputer { parts, address, compress: s.compress, name, note },
+                let backup = match s.backup_computer {
+                    Some(line) => {
+                        let address = s.wlan_address().filter(|_| line == ComputerOn::Wlan);
+                        Effect::BackupToComputer { parts, address, compress: s.compress, name, note }
+                    }
                     None => Effect::Backup { parts, place: s.backup_to, compress: s.compress, verify: s.verify, name, note },
                 };
                 match refused {

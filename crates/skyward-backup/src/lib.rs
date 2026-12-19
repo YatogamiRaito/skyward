@@ -57,6 +57,14 @@ pub struct Whole {
     pub keys: Vec<(String, String)>,
 }
 
+/// The phone a backup was made on, as a backup that holds its identity to go
+/// back onto it says: by its serial number, and the bootloader it had.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Phone {
+    pub serial: String,
+    pub bootloader: Option<String>,
+}
+
 /// What a backup can hold, in the order the backup page lists it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -107,6 +115,11 @@ pub struct Manifest {
     /// made on as that phone was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whole: Option<Whole>,
+    /// Of a backup that holds the phone's identity on a phone it goes back
+    /// onto, that phone. A recovery that does not know this restores none of
+    /// it there, holding those partitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<Phone>,
     pub items: Vec<Item>,
 }
 
@@ -224,6 +237,7 @@ mod tests {
             name: Some("Before OS4".into()),
             note: Some("Stock, rooted; the banking app still signed in".into()),
             whole: None,
+            phone: None,
             items: vec![item(Part::Boot, "boot", 201_326_592), item(Part::Data, "data", 9_000_000_000), item(Part::Media, "media", 40_000_000_000)],
         };
         assert_eq!(Manifest::layout(&m.items), FORMAT);
