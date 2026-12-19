@@ -1023,6 +1023,7 @@ media_holds = "Ảnh, video, tệp tải xuống và các tệp khác của bạ
 media_holds_locked = "Ảnh, video, tệp tải xuống và các tệp khác của bạn, không gồm thư mục Android và Skyward/backups. Hãy giải mã trước"
 data_holds_whole = "Toàn bộ phân vùng data đúng như điện thoại lưu, đã mã hóa, kèm khóa: ứng dụng, tệp, tài khoản, khóa màn hình và vân tay. Chỉ khôi phục được vào chính điện thoại này, đúng trạng thái lúc đó, cùng các phân vùng khởi động và hệ thống"
 modem_holds = "IMEI, cài đặt modem và dữ liệu hiệu chỉnh cảm biến"
+modem_unencrypted = "IMEI và cài đặt modem: được gửi qua Wi-Fi không mã hóa"
 save_to = "Lưu vào"
 free = "Còn trống {free}"
 free_unknown = "Không rõ dung lượng trống"

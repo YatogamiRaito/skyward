@@ -1176,6 +1176,7 @@ media_holds = "Photos, videos, downloads and your other files, without the Andro
 media_holds_locked = "Photos, videos, downloads and your other files, without the Android and Skyward/backups folders. Decrypt first"
 data_holds_whole = "The whole data partition as the phone stores it, encrypted, with its key: apps, files, accounts, the screen lock and fingerprints. It goes back only to this phone, as it was, with the boot and system partitions"
 modem_holds = "IMEI, modem settings and sensor calibration"
+modem_unencrypted = "IMEI and modem settings: these go over Wi-Fi unencrypted"
 save_to = "Save to"
 free = "{free} free"
 free_unknown = "Free space unknown"

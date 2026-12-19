@@ -354,6 +354,10 @@ impl App {
                     self.refresh();
                 }
             }
+            Action::BackupPart(MODEM_PART) if self.state.backup_computer => {
+                self.state.computer_modem = !self.state.computer_modem;
+                self.refresh();
+            }
             Action::BackupPart(k) => {
                 self.state.backup = super::backup::chosen_with(self.state.backup, k, self.state.data_whole, [true; 5]);
                 self.refresh();
@@ -366,7 +370,9 @@ impl App {
             // Only where the device offers it: its rows show nowhere else.
             Action::BackupToComputer if !self.state.computer_backup => {}
             Action::BackupToComputer => {
-                self.state.backup_computer = true;
+                if !self.state.backup_computer {
+                    (self.state.backup_computer, self.state.computer_modem) = (true, false);
+                }
                 self.refresh();
             }
             // All a backup holds is ticked to restore at first.
@@ -913,9 +919,10 @@ impl App {
             }
             Confirm::Backup => {
                 let s = &self.state;
-                let refused = if !s.backup.contains(&true) {
+                let parts = s.backup_parts();
+                let refused = if !parts.contains(&true) {
                     Some(texts::toast::CHOOSE_BACKUP)
-                } else if ((s.backup[DATA_PART] && !s.data_whole) || s.backup[MEDIA_PART]) && s.data != Data::Open {
+                } else if ((parts[DATA_PART] && !s.data_whole) || parts[MEDIA_PART]) && s.data != Data::Open {
                     Some(texts::toast::DECRYPT_TO_BACK_UP)
                 } else if s.backup_computer {
                     s.wlan_address().is_none().then_some(texts::update::WLAN_FIRST)
@@ -931,8 +938,8 @@ impl App {
                 };
                 let (name, note) = (s.backup_name.clone(), s.backup_note.clone());
                 let backup = match s.wlan_address().filter(|_| s.backup_computer) {
-                    Some(address) => Effect::BackupToComputer { parts: s.backup, address, compress: s.compress, name, note },
-                    None => Effect::Backup { parts: s.backup, place: s.backup_to, compress: s.compress, verify: s.verify, name, note },
+                    Some(address) => Effect::BackupToComputer { parts, address, compress: s.compress, name, note },
+                    None => Effect::Backup { parts, place: s.backup_to, compress: s.compress, verify: s.verify, name, note },
                 };
                 match refused {
                     Some(why) => self.say(l.pick(why), now),

@@ -1014,6 +1014,7 @@ media_holds = "Foto, video, unduhan, dan file Anda lainnya, tanpa folder Android
 media_holds_locked = "Foto, video, unduhan, dan file Anda lainnya, tanpa folder Android dan Skyward/backups. Dekripsi dulu"
 data_holds_whole = "Seluruh partisi data seperti yang disimpan ponsel, terenkripsi, dengan kuncinya: aplikasi, file, akun, kunci layar, dan sidik jari. Hanya dapat dipulihkan ke ponsel ini, seperti keadaannya saat itu, bersama partisi boot dan sistem"
 modem_holds = "IMEI, setelan modem, dan kalibrasi sensor"
+modem_unencrypted = "IMEI dan setelan modem: dikirim lewat Wi-Fi tanpa enkripsi"
 save_to = "Simpan ke"
 free = "{free} kosong"
 free_unknown = "Ruang kosong tidak diketahui"

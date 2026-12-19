@@ -1941,11 +1941,12 @@ pub fn backup(cx: &Ctx) -> Frame {
         (false, false) => (texts::backup::DATA_HOLDS_LOCKED, texts::backup::MEDIA_HOLDS_LOCKED),
     };
     let boot = l.pick(texts::backup::BOOT_HOLDS);
-    let modem = l.pick(texts::backup::MODEM_HOLDS);
+    let modem = l.pick(if s.backup_computer { texts::backup::MODEM_UNENCRYPTED } else { texts::backup::MODEM_HOLDS });
     let subs = [boot, system, l.pick(data), l.pick(media), modem];
+    let taken = s.backup_parts();
     // Internal storage is in the data partition backed up whole.
     let shown: Vec<usize> = (0..BACKUP_PARTS.len()).filter(|&k| !(s.data_whole && k == MEDIA_PART)).collect();
-    let rows: Vec<Row> = shown.iter().map(|&k| Row::new(l.pick(BACKUP_PARTS[k])).subtitle(subs[k]).trail(Trail::Check(s.backup[k]))).collect();
+    let rows: Vec<Row> = shown.iter().map(|&k| Row::new(l.pick(BACKUP_PARTS[k])).subtitle(subs[k]).trail(Trail::Check(taken[k]))).collect();
     let parts = widgets::list(&mut c, t, f, y, &rows);
     out.extend(hits(&parts.rows, &shown.iter().map(|&k| Action::BackupPart(k)).collect::<Vec<_>>()));
     let y = widgets::section(&mut c, t, f, parts.bottom, l.pick(texts::backup::SAVE_TO));

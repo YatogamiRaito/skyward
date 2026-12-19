@@ -1014,6 +1014,7 @@ media_holds = "相片、影片、下載的檔案等個人檔案，不包括 Andr
 media_holds_locked = "相片、影片、下載的檔案等個人檔案，不包括 Android 和 Skyward/backups 資料夾，需先完成「解密」"
 data_holds_whole = "手機儲存的整個 data 分割區，保持加密並附帶金鑰：應用程式、檔案、帳戶、螢幕鎖定和指紋。只能連同開機和系統分割區，還原到當時狀態的這支手機"
 modem_holds = "IMEI、基頻設定和感應器校正資料"
+modem_unencrypted = "IMEI 和基頻設定：透過 Wi-Fi 傳輸時不加密"
 save_to = "存放位置"
 free = "剩餘 {free}"
 free_unknown = "無法讀取剩餘空間"

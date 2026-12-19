@@ -841,6 +841,28 @@ mod tests {
     }
 
     #[test]
+    fn the_modem_goes_to_a_computer_only_where_asked_and_stays_ticked_for_the_phone() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Backup, W, H, PPD);
+        (app.state.computer_backup, app.state.wlan) = (true, Some(connected("Ev")));
+        app.refresh();
+        let unencrypted = app.state.lang.pick(texts::backup::MODEM_UNENCRYPTED);
+        assert!(app.state.backup_parts()[MODEM_PART] && !holds(&drawn(&mut app, &f, &i), unencrypted), "on the phone, as ever");
+        tap(&mut app, &f, &i, Action::BackupToComputer);
+        assert_eq!(app.state.backup_parts(), [true, true, false, false, false]);
+        assert!(holds(&drawn(&mut app, &f, &i), unencrypted), "the row says why");
+        tap(&mut app, &f, &i, Action::BackupPart(MODEM_PART));
+        tap(&mut app, &f, &i, Action::BackupToComputer);
+        assert_eq!(app.state.backup_parts(), [true, true, false, false, true], "asked for, it goes");
+        tap(&mut app, &f, &i, Action::BackupPart(MODEM_PART));
+        assert!(app.state.backup[MODEM_PART], "what the settings keep is left alone");
+        tap(&mut app, &f, &i, Action::BackupTo(Place::UsbDrive));
+        assert_eq!(app.state.backup_parts(), [true, true, false, false, true], "and a USB drive's backup has it");
+        tap(&mut app, &f, &i, Action::BackupToComputer);
+        assert!(!app.state.backup_parts()[MODEM_PART], "asked for afresh");
+    }
+
+    #[test]
     fn a_computer_on_the_wlan_takes_a_backup_with_adb_pull_once_the_screen_lets_it_in() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Backup, W, H, PPD);
@@ -856,7 +878,7 @@ mod tests {
         app.refresh();
         let fx = swipe(&mut app, &f, &i, Confirm::Backup);
         let address = std::net::Ipv4Addr::new(192, 168, 1, 23);
-        assert_eq!(fx, vec![Effect::BackupToComputer { parts: app.state.backup, address, compress: app.state.compress, name: None, note: None }]);
+        assert_eq!(fx, vec![Effect::BackupToComputer { parts: [true, true, false, false, false], address, compress: app.state.compress, name: None, note: None }]);
 
         app.backup_started_with_computer(false);
         app.backup_listening("192.168.1.23:5555".into(), Some("skyward/2026-12-18_01-00-00.tar".into()));

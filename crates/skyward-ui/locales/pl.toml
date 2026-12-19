@@ -1041,6 +1041,7 @@ media_holds = "Zdjęcia, filmy, pobrane pliki i inne twoje pliki, bez folderów 
 media_holds_locked = "Zdjęcia, filmy, pobrane pliki i inne twoje pliki, bez folderów Android i Skyward/backups. Najpierw odszyfruj"
 data_holds_whole = "Cała partycja data tak, jak przechowuje ją telefon, zaszyfrowana, z kluczem: aplikacje, pliki, konta, blokada ekranu i odciski palców. Można ją przywrócić tylko na tym telefonie, w stanie z tamtej chwili, razem z partycjami rozruchowymi i systemowymi"
 modem_holds = "IMEI, ustawienia modemu i kalibracja czujników"
+modem_unencrypted = "IMEI i ustawienia modemu: przesyłane przez Wi-Fi bez szyfrowania"
 save_to = "Zapisz w"
 free = "Wolne {free}"
 free_unknown = "Wolne miejsce nieznane"

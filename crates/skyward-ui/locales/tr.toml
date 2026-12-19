@@ -1023,6 +1023,7 @@ media_holds = "Fotoğraflar, videolar, indirilenler ve diğer dosyalarınız; An
 media_holds_locked = "Fotoğraflar, videolar, indirilenler ve diğer dosyalarınız; Android ve Skyward/backups klasörleri hariç. Önce şifreyi çözün"
 data_holds_whole = "Telefonun sakladığı hâliyle data bölümünün tamamı, şifreli ve anahtarıyla: uygulamalar, dosyalar, hesaplar, ekran kilidi ve parmak izleri. Yalnız bu telefona, olduğu hâline, boot ve sistem bölümleriyle birlikte geri yüklenir"
 modem_holds = "IMEI, modem ayarları ve sensör kalibrasyonu"
+modem_unencrypted = "IMEI ve modem ayarları: Wi-Fi üzerinden şifresiz gider"
 save_to = "Kayıt yeri"
 free = "{free} boş"
 free_unknown = "Boş alan bilinmiyor"

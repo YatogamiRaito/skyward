@@ -1014,6 +1014,7 @@ media_holds = "写真、動画、ダウンロードしたファイルなどの�
 media_holds_locked = "写真、動画、ダウンロードしたファイルなどの個人ファイル（Android フォルダと Skyward/backups フォルダは除く）。先に復号してください"
 data_holds_whole = "端末が保存しているままの data パーティション全体（暗号化されたまま、鍵付き）：アプリ、ファイル、アカウント、画面ロック、指紋。ブートとシステムのパーティションと一緒に、この端末にだけ当時の状態で復元できます"
 modem_holds = "IMEI、モデムの設定、センサーのキャリブレーション"
+modem_unencrypted = "IMEIとモデムの設定：Wi-Fiでは暗号化されずに送信されます"
 save_to = "保存先"
 free = "空き {free}"
 free_unknown = "空き容量不明"

@@ -125,6 +125,10 @@ pub struct State {
     /// A backup goes to a computer on the WLAN instead, which takes it with
     /// `adb pull`; chosen afresh each time, as the WLAN may not be there.
     pub backup_computer: bool,
+    /// The modem's partitions go to the computer too, with the phone's IMEI
+    /// in them, which adb does not encrypt on its way: asked for each time,
+    /// whatever [`State::backup`] says of a backup that stays with the phone.
+    pub computer_modem: bool,
     pub compress: bool,
     pub verify: bool,
     /// What the backup made next is called, and what is noted of it; none
@@ -352,6 +356,7 @@ impl Default for State {
             backup: [true, true, false, false, true],
             backup_to: Place::Storage,
             backup_computer: false,
+            computer_modem: false,
             compress: false,
             verify: true,
             backup_name: None,
@@ -546,6 +551,15 @@ impl State {
     /// serves, which waits for what of it to restore.
     pub fn from_computer(&self) -> bool {
         self.backup_job.as_ref().is_some_and(|job| job.restore && job.computer.is_some() && job.outcome.is_none())
+    }
+
+    /// The parts the backup made next takes, to where it goes.
+    pub fn backup_parts(&self) -> [bool; 5] {
+        let mut parts = self.backup;
+        if self.backup_computer {
+            parts[super::backup::MODEM_PART] = self.computer_modem;
+        }
+        parts
     }
 
     /// The phone's address on the WLAN, once it has one.
