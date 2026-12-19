@@ -1091,6 +1091,7 @@ ask_delete = "Supprimer cette sauvegarde\u00A0? Elle sera irrécupérable."
 [backup.job]
 saved_to_computer = "Enregistrée sur l’ordinateur sous le nom {name}"
 pull_note = "Enregistre la sauvegarde dans le dossier où la commande est lancée. Elle est créée au fur et à mesure de l’envoi."
+burst_pull_note = "À lancer d’abord. Sinon, le téléphone attend la réponse de l’ordinateur à chaque bloc avant d’envoyer le suivant. Sous Windows : set ADB_BURST_MODE=1, puis adb kill-server et les deux commandes adb."
 serve_note = "Fournit la sauvegarde à ce téléphone. Indiquez le fichier .tar enregistré par adb pull."
 not_whole_on_computer = "L’ordinateur n’a pas toute la sauvegarde. S’il y reste un fichier inachevé, supprimez-le."
 put_back = "Les partitions du modem n’ont pas pu être écrites, et leur contenu précédent y a été remis. Rien n’a changé sur ce téléphone."

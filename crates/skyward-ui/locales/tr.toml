@@ -1080,6 +1080,7 @@ ask_delete = "Bu yedek silinsin mi? Geri getirilemez."
 [backup.job]
 saved_to_computer = "Bilgisayara {name} adıyla kaydedildi"
 pull_note = "Yedeği, komutun çalıştığı klasöre kaydeder. Yedek gönderilirken oluşturulur."
+burst_pull_note = "Önce çalıştırın. Yoksa telefon her bloktan sonra bilgisayarın cevabını bekler, sonra bir sonrakini gönderir. Windows'ta: set ADB_BURST_MODE=1, ardından adb kill-server ve iki adb komutu."
 serve_note = "Yedeği bu telefona sunar. adb pull ile kaydedilen .tar dosyasını verin."
 not_whole_on_computer = "Yedeğin tamamı bilgisayarda değil. Orada yarım bir dosya kaldıysa silin."
 put_back = "Modem bölümleri yazılamadı; önceki içerikleri geri yazıldı. Bu telefonda hiçbir şey değişmedi."

@@ -1069,6 +1069,7 @@ ask_delete = "刪除這份備份？刪除後無法復原。"
 [backup.job]
 saved_to_computer = "已在電腦上儲存為 {name}"
 pull_note = "將備份儲存到執行命令的資料夾。備份邊產生邊傳送。"
+burst_pull_note = "請先執行。否則手機每傳送一個資料塊都要等電腦回覆後才傳送下一個。在 Windows 上：先 set ADB_BURST_MODE=1，再執行 adb kill-server 和兩條 adb 命令。"
 serve_note = "向本機提供備份。請指定 adb pull 儲存的 .tar 檔案。"
 not_whole_on_computer = "電腦上的備份不完整。如果留有未完成的檔案，請將其刪除。"
 put_back = "基頻分割區寫入失敗，已寫回原來的內容。本機沒有任何變更。"

@@ -1091,6 +1091,7 @@ ask_delete = "Eliminare questo backup? Non potrà essere recuperato."
 [backup.job]
 saved_to_computer = "Salvato sul computer come {name}"
 pull_note = "Salva il backup nella cartella in cui viene eseguito il comando. Viene creato durante l'invio."
+burst_pull_note = "Eseguilo prima. Altrimenti il telefono attende la risposta del computer a ogni blocco prima di inviare il successivo. Su Windows: set ADB_BURST_MODE=1, poi adb kill-server e i due comandi adb."
 serve_note = "Fornisce il backup a questo telefono. Indica il file .tar salvato da adb pull."
 not_whole_on_computer = "Il computer non ha il backup completo. Se lì è rimasto un file incompleto, eliminalo."
 put_back = "Non è stato possibile scrivere le partizioni del modem e vi è stato rimesso il contenuto precedente. Su questo telefono non è cambiato nulla."

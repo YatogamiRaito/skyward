@@ -196,6 +196,18 @@ pub struct Wlan {
     /// The page the stock system asks over plain HTTP to tell whether a
     /// network reaches the internet, which answers 204 with nothing.
     pub probe: String,
+    /// Whether the radio may sleep between beacons while joined, as the
+    /// kernel lets it by default. Where it may, a computer's answer waits
+    /// in the access point for the next time it wakes, and adb, which sends
+    /// a block only once the last is answered, goes as slowly as that; the
+    /// stock system takes it off itself when there is traffic to keep up
+    /// with, and the recovery has no other.
+    #[serde(default = "yes")]
+    pub power_save: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A value written to a file, such as a switch in sysfs.
@@ -1281,7 +1293,10 @@ mod tests {
         assert_eq!(writes, ["/dev/ipa", "/sys/kernel/cnss/fs_ready", "/dev/wlan"], "the accelerator before the chip, the driver last");
         assert_eq!(wlan.supplicant, format!("/{}", ramdisk::SUPPLICANT));
         assert_eq!(wlan.service, None);
+        assert!(!wlan.power_save, "kept awake while joined, for adb over the WLAN");
         assert!(cfg.selinux.permissive.iter().any(|d| d == "kernel"), "the bundle opens over a loop device");
+        let nezha = DeviceConfig::parse(include_str!("../../../devices/nezha.toml")).unwrap();
+        assert!(nezha.wlan.expect("described").power_save, "as the kernel leaves it, where the device does not say");
     }
 
     #[test]

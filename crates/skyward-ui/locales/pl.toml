@@ -1102,6 +1102,7 @@ ask_delete = "Usunąć tę kopię zapasową? Nie da się jej odzyskać."
 [backup.job]
 saved_to_computer = "Zapisano na komputerze jako {name}"
 pull_note = "Zapisuje kopię zapasową w folderze, w którym uruchomiono polecenie. Kopia powstaje w trakcie wysyłania."
+burst_pull_note = "Uruchom najpierw. W przeciwnym razie telefon po każdym bloku czeka na odpowiedź komputera, zanim wyśle następny. W systemie Windows: set ADB_BURST_MODE=1, potem adb kill-server i oba polecenia adb."
 serve_note = "Udostępnia kopię zapasową temu telefonowi. Podaj plik .tar zapisany przez adb pull."
 not_whole_on_computer = "Komputer nie ma całej kopii zapasowej. Jeśli został tam niedokończony plik, usuń go."
 put_back = "Nie udało się zapisać partycji modemu, a ich poprzednia zawartość została przywrócona. Na tym telefonie nic się nie zmieniło."

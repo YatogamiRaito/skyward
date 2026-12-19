@@ -1069,6 +1069,7 @@ ask_delete = "Hapus cadangan ini? Yang dihapus tidak dapat dikembalikan."
 [backup.job]
 saved_to_computer = "Disimpan di komputer sebagai {name}"
 pull_note = "Menyimpan cadangan di folder tempat perintah dijalankan. Cadangan dibuat sambil dikirim."
+burst_pull_note = "Jalankan dulu. Jika tidak, ponsel menunggu jawaban komputer untuk setiap blok sebelum mengirim blok berikutnya. Di Windows: set ADB_BURST_MODE=1, lalu adb kill-server dan dua perintah adb."
 serve_note = "Menyediakan cadangan untuk ponsel ini. Berikan file .tar yang disimpan adb pull."
 not_whole_on_computer = "Komputer tidak memiliki cadangan yang utuh. Jika ada file yang belum selesai di sana, hapus."
 put_back = "Partisi modem gagal ditulis, dan isi sebelumnya sudah dikembalikan. Tidak ada yang berubah di ponsel ini."

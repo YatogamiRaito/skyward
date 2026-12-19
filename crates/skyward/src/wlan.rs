@@ -496,6 +496,14 @@ impl Station {
                 if let Some(with) = self.trying.take() {
                     self.tell.tell(Report::Joined(with));
                 }
+                // Asked again on each network joined, as the driver may
+                // take it up again on its own.
+                if !self.cfg.power_save
+                    && let Some(r) = &self.running
+                    && let Err(e) = r.control.order("SET ps 0")
+                {
+                    let _ = skyward_sys::kmsg(&format!("wlan: the radio keeps sleeping between beacons: {e:#}"));
+                }
                 self.ask_address()
             }
             Next::Unaddress => self.unaddress(),

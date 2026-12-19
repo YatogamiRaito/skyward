@@ -1240,6 +1240,7 @@ ask_delete = "Delete this backup? It can't be brought back."
 [backup.job]
 saved_to_computer = "Saved on the computer as {name}"
 pull_note = "Saves the backup in the folder the command runs in. It's made as it's sent."
+burst_pull_note = "Run first. The phone otherwise waits for the computer to answer each block before it sends the next. On Windows: set ADB_BURST_MODE=1, then adb kill-server and the two adb commands."
 serve_note = "Serves the backup to this phone. Give it the .tar file adb pull saved."
 not_whole_on_computer = "The computer doesn't have the whole backup. If an unfinished file was left there, delete it."
 put_back = "Writing the modem's partitions failed, and what they held before is back in them. Nothing on this phone has changed."

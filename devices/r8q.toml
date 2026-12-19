@@ -194,6 +194,10 @@ writes = [
     { path = "/sys/kernel/cnss/fs_ready", value = "1", wait_ms = 8000 },
     { path = "/dev/wlan", value = "ON" },
 ]
+# The radio sleeps between beacons once joined (CONFIG_CFG80211_DEFAULT_PS=y; the driver's ini has gEnableBmps=1,
+# gDataInactivityTimeout=200 ms, gEnableModulatedDTIM=3). The stock system wakes it for traffic; the recovery keeps
+# it awake while joined, for adb over the WLAN.
+power_save = false
 interface = "wlan0"
 supplicant = "/skyward/bin/wpa_supplicant"
 probe = "http://connectivitycheck.gstatic.com/generate_204"

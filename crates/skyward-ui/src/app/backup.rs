@@ -904,6 +904,7 @@ mod tests {
         let shown = drawn(&mut app, &f, &i);
         assert!(shown.iter().any(|t| t == "adb connect 192.168.1.23:5555"), "{shown:?}");
         assert!(holds(&shown, "adb -s 192.168.1.23:5555 pull skyward/2026-12-18_01-00-00.tar"), "{shown:?}");
+        assert!(holds(&shown, "ADB_BURST_MODE=1 adb start-server"), "the phone waits on each block otherwise: {shown:?}");
         app.backup_pair("70:9C:1C:DF".into(), "someone@computer".into(), 1000);
         assert!(drawn(&mut app, &f, &i).iter().any(|t| t.contains("70:9C:1C:DF")), "the key is shown to be told apart");
         assert_eq!(tap_at(&mut app, &f, &i, Action::Pair(true), 2000), vec![Effect::Pair(true)]);

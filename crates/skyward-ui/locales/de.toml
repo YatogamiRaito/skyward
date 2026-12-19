@@ -1080,6 +1080,7 @@ ask_delete = "Diese Sicherung löschen? Das lässt sich nicht rückgängig mache
 [backup.job]
 saved_to_computer = "Auf dem Computer gespeichert als {name}"
 pull_note = "Speichert die Sicherung in dem Ordner, in dem der Befehl läuft. Sie entsteht beim Senden."
+burst_pull_note = "Zuerst ausführen. Sonst wartet das Telefon nach jedem Block auf die Antwort des Computers, bevor es den nächsten sendet. Unter Windows: set ADB_BURST_MODE=1, dann adb kill-server und die beiden adb-Befehle."
 serve_note = "Stellt diesem Telefon die Sicherung bereit. Gib die .tar-Datei an, die adb pull gespeichert hat."
 not_whole_on_computer = "Der Computer hat nicht die ganze Sicherung. Falls dort eine unvollständige Datei liegt, lösche sie."
 put_back = "Die Modem-Partitionen ließen sich nicht schreiben; ihr vorheriger Inhalt ist wieder da. Auf diesem Telefon hat sich nichts geändert."

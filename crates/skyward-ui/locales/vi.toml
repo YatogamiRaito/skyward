@@ -1080,6 +1080,7 @@ ask_delete = "Xóa bản sao lưu này? Không thể lấy lại sau khi xóa."
 [backup.job]
 saved_to_computer = "Đã lưu trên máy tính với tên {name}"
 pull_note = "Lưu bản sao lưu vào thư mục chạy lệnh. Bản sao lưu được tạo trong lúc gửi."
+burst_pull_note = "Chạy lệnh này trước. Nếu không, điện thoại sẽ chờ máy tính trả lời từng khối rồi mới gửi khối tiếp theo. Trên Windows: set ADB_BURST_MODE=1, sau đó adb kill-server và hai lệnh adb."
 serve_note = "Cung cấp bản sao lưu cho điện thoại này. Hãy chỉ định tệp .tar mà adb pull đã lưu."
 not_whole_on_computer = "Máy tính không có toàn bộ bản sao lưu. Nếu còn tệp chưa xong ở đó, hãy xóa đi."
 put_back = "Không ghi được các phân vùng modem, và nội dung trước đó đã được ghi lại. Không có gì thay đổi trên điện thoại này."

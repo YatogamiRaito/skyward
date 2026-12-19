@@ -2530,14 +2530,18 @@ fn waiting_computer(c: &mut Canvas, cx: &Ctx, computer: &Computer, out: &mut Vec
     let y = widgets::section(c, t, f, y, l.pick(texts::installing::RUN_ON_COMPUTER));
     let connect = format!("adb connect {address}");
     let connected = (connect.as_str(), l.pick(texts::installing::WLAN_CONNECT_NOTE).into());
+    // Without delayed acknowledgements the sender waits on each block for
+    // the other to answer, whichever way the backup goes.
+    const BURST: &str = "adb kill-server; ADB_BURST_MODE=1 adb start-server";
     let y = match &computer.file {
         Some(file) => {
             let pull = format!("adb -s {address} pull {file}");
-            widgets::info_card(c, t, f, y, &[connected, (pull.as_str(), l.pick(said::PULL_NOTE).into())])
+            let burst = (BURST, l.pick(said::BURST_PULL_NOTE).into());
+            widgets::info_card(c, t, f, y, &[burst, connected, (pull.as_str(), l.pick(said::PULL_NOTE).into())])
         }
         None => {
             let serve = format!("adb -s {address} sideload <file>.tar");
-            let burst = ("adb kill-server; ADB_BURST_MODE=1 adb start-server", l.pick(texts::installing::BURST_NOTE).into());
+            let burst = (BURST, l.pick(texts::installing::BURST_NOTE).into());
             widgets::info_card(c, t, f, y, &[burst, connected, (serve.as_str(), l.pick(said::SERVE_NOTE).into())])
         }
     };

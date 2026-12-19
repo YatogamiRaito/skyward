@@ -1091,6 +1091,7 @@ ask_delete = "¿Eliminar esta copia de seguridad? No se podrá recuperar."
 [backup.job]
 saved_to_computer = "Guardada en el ordenador como {name}"
 pull_note = "Guarda la copia de seguridad en la carpeta donde se ejecuta el comando. Se crea a medida que se envía."
+burst_pull_note = "Ejecútalo primero. Si no, el teléfono espera la respuesta del ordenador a cada bloque antes de enviar el siguiente. En Windows: set ADB_BURST_MODE=1, luego adb kill-server y los dos comandos adb."
 serve_note = "Ofrece la copia de seguridad a este teléfono. Indica el archivo .tar que guardó adb pull."
 not_whole_on_computer = "El ordenador no tiene la copia de seguridad completa. Si quedó allí un archivo sin terminar, elimínalo."
 put_back = "No se pudieron escribir las particiones del módem, y su contenido anterior vuelve a estar en ellas. No ha cambiado nada en este teléfono."
