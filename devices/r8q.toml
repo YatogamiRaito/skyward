@@ -13,6 +13,11 @@
 # recovery and init starts it again every 5 s. Nothing in the recovery needs it.
 stopped = ["dsmsd"]
 
+# What the kernel kept of the starts before (/proc/last_kmsg, pstore) is saved in /cache/recovery/last_start*.gz as the
+# recovery starts, the last three: a phone that does not start after an install, and does once it is all done again, has
+# otherwise lost why. Samsung's /proc/reset_* are not read: reading them writes to the debug partition.
+keep_last_start = true
+
 [device]
 codename = "r8q"
 brand = "Samsung"

@@ -2478,6 +2478,7 @@ dependencies = [
  "anyhow",
  "clap",
  "evdev",
+ "flate2",
  "hex",
  "httparse",
  "libc",

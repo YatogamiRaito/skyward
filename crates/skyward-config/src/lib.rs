@@ -121,6 +121,12 @@ pub struct DeviceConfig {
     /// None unless named.
     #[serde(default)]
     pub stopped: Vec<String>,
+    /// Whether the recovery keeps, on the cache partition as it starts,
+    /// what the kernel kept of the starts before: why a phone did not
+    /// start, which is in memory alone until it is switched off. Off,
+    /// nothing is written there for it.
+    #[serde(default)]
+    pub keep_last_start: bool,
 }
 
 /// SELinux in the recovery, as the packer leaves its policy.
@@ -1229,14 +1235,15 @@ mod tests {
         assert!(["omr", "optics"].iter().all(|p| cfg.backup.efs.iter().any(|e| e == p)), "held, so backed up only, as EFS is");
         assert!(cfg.backup.data_whole);
         assert_eq!(cfg.backup.data_whole_keys, ["keydata", "keyrefuge", "keystore"]);
-        assert!(cfg.backup.computer);
+        assert!(cfg.backup.computer && cfg.keep_last_start);
         let plain = DeviceConfig::parse("[device]\ncodename = \"x\"\n").unwrap();
         assert!(plain.backup.system_images.is_empty() && !plain.backup.data_whole && plain.backup.data_whole_keys.is_empty());
         assert!(!plain.backup.computer, "no computer on the WLAN where the device does not ask for one");
+        assert!(!plain.keep_last_start, "nothing kept of the last start where it does not either");
         for xiaomi in [include_str!("../../../devices/houji.toml"), include_str!("../../../devices/shennong.toml")] {
             let cfg = DeviceConfig::parse(xiaomi).unwrap();
             assert!(cfg.backup.system_images.is_empty() && !cfg.backup.data_whole, "file by file, as before");
-            assert!(!cfg.backup.computer, "the storage and USB drives, as before");
+            assert!(!cfg.backup.computer && !cfg.keep_last_start, "the storage and USB drives, and nothing kept, as before");
         }
         assert!(DeviceConfig::parse("[device]\ncodename = \"x\"\n[backup]\ndata_whole_keys = [\"k\"]\n").is_err(), "keys only with the data partition whole");
         assert!(DeviceConfig::parse("[device]\ncodename = \"x\"\n[backup]\nsystem_images = [\"a/b\"]\n").is_err());
