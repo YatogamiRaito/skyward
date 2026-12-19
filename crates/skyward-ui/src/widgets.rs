@@ -2832,7 +2832,8 @@ pub fn spec_grid(c: &mut Canvas, t: &Theme, f: &Fonts, top: f32, items: &[Spec])
 }
 
 /// Parameters-page card of title-over-value entries; values keep their own
-/// line breaks and wrap to the card.
+/// line breaks and wrap to the card. So does a title wider than it: a
+/// command to run on a computer is of no use cut short.
 pub fn info_card(c: &mut Canvas, t: &Theme, f: &Fonts, top: f32, items: &[(&str, String)]) -> f32 {
     let m = &t.m;
     let (card_x, right) = (m.margin, m.w as f32 - m.margin);
@@ -2842,19 +2843,23 @@ pub fn info_card(c: &mut Canvas, t: &Theme, f: &Fonts, top: f32, items: &[(&str,
     let (to_value, pitch) = (m.dp(20.2), m.dp(19.0));
     let blocks: Vec<Vec<String>> =
         items.iter().map(|(_, v)| v.lines().flat_map(|l| wrap(c, &f.body, l, m.sub_px, width)).collect()).collect();
+    let titles: Vec<Vec<String>> = items.iter().map(|(title, _)| fitted(c, &f.heading, title, m.row_title_px, width)).collect();
     let mut bases = Vec::new();
     let mut title_top = top + m.dp(23.5);
     let mut last = title_top;
-    for lines in &blocks {
-        let base = title_top - ink_top;
-        bases.push(base);
+    for (lines, title) in blocks.iter().zip(&titles) {
+        let first = title_top - ink_top;
+        let base = first + title_pitch(t) * (title.len() - 1) as f32;
+        bases.push((first, base));
         last = base + to_value + pitch * lines.len().saturating_sub(1) as f32;
         title_top = last + m.dp(33.0);
     }
     let bottom = last + m.dp(24.0);
     c.fill_round_rect(card_x, top, right - card_x, bottom - top, m.card_radius, t.pal.card);
-    for ((title, _), (lines, base)) in items.iter().zip(blocks.iter().zip(&bases)) {
-        c.text(&f.heading, title, x, *base, m.row_title_px, t.pal.info, Some(width));
+    for (title, (lines, (first, base))) in titles.iter().zip(blocks.iter().zip(&bases)) {
+        for (k, l) in title.iter().enumerate() {
+            c.text(&f.heading, l, x, first + title_pitch(t) * k as f32, m.row_title_px, t.pal.info, Some(width));
+        }
         for (k, l) in lines.iter().enumerate() {
             c.text(&f.body, l, x, base + to_value + pitch * k as f32, m.sub_px, t.pal.subtitle, None);
         }
