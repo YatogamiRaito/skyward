@@ -75,6 +75,53 @@ fn key_service<'a, 'b>(keys: Option<&'a KeyMint<'b>>) -> Result<&'a KeyMint<'b>>
     keys.context("the phone's table has its data partition encrypted, and the key service was not reached for it")
 }
 
+/// How the recovery opens the data partition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// Writable, as the phone mounts it.
+    Writable,
+    /// So that nothing the recovery or the kernel does can write it: the
+    /// decrypted device is made read-only in the kernel before anything
+    /// reads it, which is what keeps f2fs from writing as it mounts (it
+    /// clears orphans and replays what was synced since the last
+    /// checkpoint even on a read-only mount of a writable device:
+    /// `fs/f2fs/checkpoint.c`, `f2fs_recover_orphan_inodes`); the
+    /// filesystem is checked to read as it was written before it is
+    /// mounted, and no repair runs. This is how a phone whose keys
+    /// Keymaster 4.0 serves is opened, the Galaxy S20 FE: Skyward's
+    /// writes to such a phone's data partition have not been tried on it.
+    ReadOnly,
+}
+
+impl Access {
+    /// How the data partition is opened with `keys`, the phone's key
+    /// service where the partition takes one.
+    pub fn with(keys: Option<&KeyMint>) -> Access {
+        match keys {
+            Some(keys) if keys.is_keymaster4() => Access::ReadOnly,
+            _ => Access::Writable,
+        }
+    }
+}
+
+/// What a read-only open says to a work that would write the partition.
+pub const READ_ONLY: &str = "on this phone the recovery opens the data partition read-only, so that nothing can change it";
+
+/// Whether the data partition is mounted, and read-only. A work that would
+/// write it asks before it changes anything.
+pub fn mounted_read_only() -> Result<bool> {
+    let at = Path::new(MOUNT);
+    if !mount::is_mount_point(at)? {
+        return Ok(false);
+    }
+    let c = std::ffi::CString::new(MOUNT).expect("no NUL in the path");
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return Err(std::io::Error::last_os_error()).with_context(|| format!("ask how {MOUNT} is mounted"));
+    }
+    Ok(st.f_flag & libc::ST_RDONLY != 0)
+}
+
 /// The data partition as [`open`] leaves it.
 pub struct Opened {
     /// The device the partition is read and written through: decrypted
@@ -94,18 +141,31 @@ pub struct Opened {
 /// of each user's own files stay encrypted until that user's key is let in
 /// as well. A partition that does not mount leaves no device behind.
 fn open(keys: Option<&KeyMint>, entries: &[Entry]) -> Result<Opened> {
-    let reached = reach(keys, entries)?;
+    let access = Access::with(keys);
+    let reached = reach(keys, entries, access)?;
     let mounted = (|| -> Result<(Option<Checked>, String)> {
         // A phone that names the partition once per filesystem it might
         // hold mounts it with the entry of the one it holds.
         let holds = skyward_block::probe::filesystem(&reached.device)?;
         let entry = entries.iter().find(|e| holds.as_ref() == Some(&e.filesystem)).unwrap_or(&entries[0]);
-        let checked = match entry.extras.iter().any(|e| e == "check") {
-            true => Some(skyward_block::fsck::check(&reached.device, &entry.filesystem)?),
-            false => None,
+        let (checked, options) = match access {
+            // Read the way it was written, or not mounted at all; and no
+            // repair, which writes.
+            Access::ReadOnly => {
+                anyhow::ensure!(entry.filesystem == "f2fs", "the recovery reads only an f2fs data partition read-only, and the phone's table says {}", entry.filesystem);
+                skyward_block::f2fs::verify(&reached.device)?;
+                (None, mount::read_only_without_replay(&entry.options))
+            }
+            Access::Writable => {
+                let checked = match entry.extras.iter().any(|e| e == "check") {
+                    true => Some(skyward_block::fsck::check(&reached.device, &entry.filesystem)?),
+                    false => None,
+                };
+                (checked, entry.options.clone())
+            }
         };
         std::fs::create_dir_all(MOUNT).with_context(|| format!("make {MOUNT}"))?;
-        mount::mount(&reached.device, Path::new(MOUNT), &entry.filesystem, &entry.options)?;
+        mount::mount(&reached.device, Path::new(MOUNT), &entry.filesystem, &options)?;
         Ok((checked, entry.filesystem.clone()))
     })();
     match mounted {
@@ -141,23 +201,43 @@ impl Reached {
 /// through: the partition mapped decrypted, under the key the phone keeps
 /// for it, where an entry of its table has it encrypted whole, and the
 /// partition itself where none has.
-fn reach(keys: Option<&KeyMint>, entries: &[Entry]) -> Result<Reached> {
+fn reach(keys: Option<&KeyMint>, entries: &[Entry], access: Access) -> Result<Reached> {
     let device = skyward_block::fstab::device(&entries[0])?;
     let Some((entry, encryption)) = encryption::whole(entries)? else {
+        // Read-only is kept by the decrypted device, which a partition
+        // encrypted whole has; one that is not has none to make read-only.
+        anyhow::ensure!(access == Access::Writable, "{READ_ONLY}, and the phone's table has the partition encrypted in no way the recovery can map read-only");
         return Ok(Reached { device: PathBuf::from(device), mapped: false });
     };
     let key = storage_key(key_service(keys)?, entry, &encryption)?;
     let sectors = skyward_block::size_bytes(&device)? / 512;
-    let mapped = dm::create(MAPPED, &[target(&device, sectors, &key, &encryption)], false)?;
-    Ok(Reached { device: mapped, mapped: true })
+    let mapped = dm::create(MAPPED, &[target(&device, sectors, &key, &encryption)], access == Access::ReadOnly)?;
+    let reached = Reached { device: mapped, mapped: true };
+    // The kernel is asked once more, before anything reads the device,
+    // whether it holds it read-only as it was told to.
+    if access == Access::ReadOnly {
+        let held = skyward_block::read_only(&reached.device);
+        if !matches!(held, Ok(true)) {
+            let why = match held {
+                Ok(_) => format!("the kernel holds {} writable though it was mapped read-only", reached.device.display()),
+                Err(e) => format!("{e:#}"),
+            };
+            return Err(match reached.close() {
+                Ok(()) => anyhow::anyhow!("{why}"),
+                Err(r) => anyhow::anyhow!("{why}; removing {MAPPED} afterwards failed too: {r:#}"),
+            });
+        }
+    }
+    Ok(reached)
 }
 
 /// Reach the data partition's filesystem without mounting it, for it to be
 /// repaired. The partition is to be closed, and what this gives is to be
 /// closed again once done with.
 pub fn reach_unmounted(keys: Option<&KeyMint>) -> Result<Reached> {
+    anyhow::ensure!(Access::with(keys) == Access::Writable, "{READ_ONLY}; it is not repaired here");
     anyhow::ensure!(!mount::is_mount_point(Path::new(MOUNT))? && dm::status(MAPPED)?.is_none(), "the data partition is open");
-    reach(keys, &table()?)
+    reach(keys, &table()?, Access::Writable)
 }
 
 /// Show the owner's shared storage at /sdcard; shown already, it stays.

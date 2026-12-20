@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 /// The key is in a directory of this name under the one the phone names.
 const KEY_DIR: &str = "key";
 
+/// The cipher a partition encrypted whole is under where the phone's table
+/// names none.
+const DEFAULT_CIPHER: &str = "aes-256-xts";
+
 /// How the kernel knows the cipher a phone names.
 const CIPHERS: [(&str, &str); 2] = [("aes-256-xts", "aes-xts-plain64"), ("adiantum", "xchacha12,aes-adiantum-plain64")];
 
@@ -30,8 +34,18 @@ pub struct Encryption {
 impl Encryption {
     /// Read what an entry of the phone's own table says, which is nothing
     /// where the entry does not have the partition encrypted whole.
+    ///
+    /// A table that names where the key is kept and no cipher has the
+    /// partition encrypted whole under the default one, as Android reads
+    /// it (fs_mgr's `metadata_key_dir`, vold's default options): the Galaxy
+    /// S20 FE's own table is such, and its system maps `default-key
+    /// aes-xts-plain64` over the partition.
     pub fn of(entry: &Entry) -> Result<Option<Encryption>> {
-        let Some(said) = entry.extra("metadata_encryption") else { return Ok(None) };
+        let said = match (entry.extra("metadata_encryption"), entry.extra("keydirectory")) {
+            (Some(said), _) => said,
+            (None, Some(_)) => DEFAULT_CIPHER,
+            (None, None) => return Ok(None),
+        };
         let (name, rest) = said.split_once(':').unwrap_or((said, ""));
         let cipher = CIPHERS
             .iter()
@@ -46,8 +60,17 @@ impl Encryption {
 /// filesystem it might hold, and say how it is encrypted in one of them.
 /// Nothing where none says so, and the filesystem is then read and written
 /// on the partition itself.
+///
+/// An entry that names the cipher comes before one that names only where
+/// the key is: a phone that names the partition again for another
+/// filesystem names the key's place there and says how the key is held
+/// only in the first (a wrapped key, on Xiaomi's), and that one says how
+/// the partition is encrypted. Only where no entry names a cipher is the
+/// default one taken.
 pub fn whole(entries: &[Entry]) -> Result<Option<(&Entry, Encryption)>> {
-    for entry in entries {
+    let named = entries.iter().filter(|e| e.extra("metadata_encryption").is_some());
+    let key_only = entries.iter().filter(|e| e.extra("metadata_encryption").is_none());
+    for entry in named.chain(key_only) {
         if let Some(encryption) = Encryption::of(entry)? {
             return Ok(Some((entry, encryption)));
         }
@@ -191,6 +214,28 @@ mod tests {
     }
 
     #[test]
+    fn a_table_that_names_where_the_key_is_and_no_cipher_has_the_default_one() {
+        // The Galaxy S20 FE's vendor table, as measured: its system maps
+        // `default-key aes-xts-plain64 ... allow_discards sector_size:4096
+        // iv_large_sectors` over the partition, a key that is no wrapped one.
+        let s20fe = entry("latemount,wait,check,fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized,fscompress,keydirectory=/metadata/vold/metadata_encryption,sysfs_path=/sys/devices/platform/soc/1d84000.ufshc,quota,reservedsize=128M,checkpoint=fs");
+        assert_eq!(Encryption::of(&s20fe).unwrap(), Some(Encryption { cipher: "aes-xts-plain64".into(), wrapped: false }));
+        assert!(whole(std::slice::from_ref(&s20fe)).unwrap().is_some());
+        let table = skyward_block::fstab::entries(include_str!("../../../devices/r8q.recovery.fstab"));
+        let data = table.iter().find(|e| e.mount_point == "/data").expect("the recovery's table names /data");
+        assert_eq!(Encryption::of(data).unwrap(), Some(Encryption { cipher: "aes-xts-plain64".into(), wrapped: false }));
+    }
+
+    #[test]
+    fn the_device_mapper_line_is_the_one_the_galaxy_s20_fe_maps_itself() {
+        // `dmctl table userdata` on the phone, the key left out: the same
+        // cipher, offsets, options and their count.
+        let t = target("/dev/block/by-name/userdata", 474_740_696, &[0xab; 64], &Encryption { cipher: "aes-xts-plain64".into(), wrapped: false });
+        let skyward_block::dm::Target::DefaultKey { sectors, cipher, key, wrapped, .. } = &t else { panic!("{t:?}") };
+        assert_eq!((*sectors, cipher.as_str(), key.len(), *wrapped), (474_740_696, "aes-xts-plain64", 128, false));
+    }
+
+    #[test]
     fn an_entry_that_names_no_whole_encryption_says_nothing_of_it() {
         assert_eq!(Encryption::of(&entry("quota")).unwrap(), None);
         assert_eq!(Encryption::of(&entry("fileencryption=aes-256-xts:aes-256-cts:v2")).unwrap(), None);
@@ -224,7 +269,9 @@ mod tests {
         assert!(files(&stock));
 
         let turned = [entry(STOCK[1]), entry(STOCK[0])];
-        assert_eq!(whole(&turned).unwrap().expect("encrypted whole").0, &turned[1], "whichever entry says so");
+        let (said_in, turned_encryption) = whole(&turned).unwrap().expect("encrypted whole");
+        assert_eq!(said_in, &turned[1], "the entry that names the cipher, wherever it is");
+        assert!(turned_encryption.wrapped, "the key held as that entry says, not as the default");
         assert!(files(&turned));
 
         let files_only = [entry(FILES_ONLY)];

@@ -151,6 +151,12 @@ impl<'a> KeyMint<'a> {
         Ok(KeyMint { device: Device::Older(older) })
     }
 
+    /// Whether this is Keymaster 4.0, the key service of a phone that
+    /// shipped before KeyMint.
+    pub fn is_keymaster4(&self) -> bool {
+        matches!(self.device, Device::Older(_))
+    }
+
     pub fn hardware(&self) -> Result<Hardware> {
         match &self.device {
             Device::Current(c) => c.hardware(),

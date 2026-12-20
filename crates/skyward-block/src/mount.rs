@@ -31,6 +31,18 @@ const FLAGS: [(&str, u64); 18] = [
     ("defaults", 0),
 ];
 
+/// The mount options of a phone's table for a read-only mount: the same,
+/// read-only, and on f2fs without the replay of what was synced since the
+/// last checkpoint, which needs writing, and without which the kernel
+/// would refuse a device it holds read-only where the system did not stop
+/// cleanly.
+pub fn read_only_without_replay(options: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = options.iter().filter(|o| !matches!(o.as_str(), "rw" | "ro" | "norecovery")).cloned().collect();
+    out.push("ro".into());
+    out.push("norecovery".into());
+    out
+}
+
 /// Split the mount options of a phone's table into the kernel's flags and
 /// the options the filesystem reads, joined the way the kernel takes them.
 pub fn split_options(options: &[String]) -> (u64, String) {
@@ -638,6 +650,23 @@ pub fn source_of(mounts: &str, at: &Path) -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_only_mount_keeps_the_phones_options_and_drops_the_replay() {
+        // The Galaxy S20 FE's /data options, as its vendor table has them.
+        let phone: Vec<String> = "noatime,nosuid,nodev,discard,usrquota,grpquota,fsync_mode=nobarrier,reserve_root=32768,resgid=5678,inlinecrypt"
+            .split(',')
+            .map(str::to_string)
+            .collect();
+        let ro = read_only_without_replay(&phone);
+        assert_eq!(&ro[..phone.len()], &phone[..]);
+        assert_eq!(&ro[phone.len()..], &["ro".to_string(), "norecovery".to_string()]);
+        let (flags, own) = split_options(&ro);
+        assert_eq!(flags & 1, 1, "read-only is the kernel's flag");
+        assert!(own.split(',').any(|w| w == "norecovery") && own.contains("inlinecrypt"));
+        let writable: Vec<String> = vec!["rw".into(), "ro".into(), "norecovery".into(), "noatime".into()];
+        assert_eq!(read_only_without_replay(&writable), vec!["noatime".to_string(), "ro".into(), "norecovery".into()], "said once each, never writable");
+    }
 
     #[test]
     fn what_is_mounted_at_a_point_is_read_from_the_mount_table() {

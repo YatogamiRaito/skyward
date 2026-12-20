@@ -418,6 +418,11 @@ impl Parts {
             let opening = crate::decrypt::with_data_keys(data::open_without_credential).map_err(Stop::Closed)?;
             tell(Event::Opened(opening));
         }
+        // A partition opened read-only is left as it is, before anything
+        // in it is touched.
+        if in_data && data::mounted_read_only().map_err(|e| Stop::Closed(format!("{e:#}")))? {
+            return Err(Stop::Closed(data::READ_ONLY.into()));
+        }
         let users = Users::of_the_phone();
         let keeping = self.keep_backups && self.steps.contains(&Step::Media);
         if keeping || self.steps.iter().any(|s| s.needs_users()) {
@@ -523,6 +528,11 @@ impl Reset {
         if !mount::is_mount_point(root).map_err(closed)? {
             let opening = crate::decrypt::with_data_keys(data::open_without_credential).map_err(Stop::Closed)?;
             tell(Event::Opened(opening));
+        }
+        // A partition opened read-only is left as it is: misc is not told
+        // of a reset that could not delete a file.
+        if data::mounted_read_only().map_err(closed)? {
+            return Err(Stop::Closed(data::READ_ONLY.into()));
         }
         let storage = Path::new(data::SHARED_STORAGE);
         if !skyward_crypto::fscrypt::unlocked(&storage.join(reset::OWNER)).map_err(closed)? {
