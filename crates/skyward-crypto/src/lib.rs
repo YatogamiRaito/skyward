@@ -1,6 +1,7 @@
 pub mod encryption;
 pub mod fscrypt;
 pub mod gatekeeper;
+pub mod keymaster4;
 pub mod keystore;
 pub mod keystore2;
 pub mod locksettings;

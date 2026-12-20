@@ -28,7 +28,7 @@ const OBJECT_BYTES: usize = 24;
 
 /// A frame as the phone's own libraries hold one in memory: where the bytes
 /// are, how many there are, and whether whoever holds it frees them.
-const FRAME_BYTES: usize = 16;
+pub const FRAME_BYTES: usize = 16;
 
 /// What the driver copies for an address is rounded up to a whole word.
 const WORD: u64 = 8;
@@ -80,6 +80,38 @@ impl Message {
         self.framed(at, value.len(), value.len() + 1);
     }
 
+    /// A structure handed over whole, as the far side's own libraries hold
+    /// it in memory: `bytes`. What it points at follows it, each part
+    /// written with [`Message::inside`] naming it. The answer is which
+    /// address this is, for those parts to name.
+    pub fn structure(&mut self, bytes: Vec<u8>) -> usize {
+        let length = bytes.len();
+        let at = self.keep(bytes);
+        self.address(at, length, None)
+    }
+
+    /// The bytes a structure written earlier points at from the field
+    /// `offset` bytes into it, `parent` being which address the structure
+    /// is: the driver puts the bytes in the far side's room and rewrites
+    /// that field to where it put them. The parts of one structure are
+    /// written in the order of their fields, and a part's own parts right
+    /// after it, which is the order the far side reads them in and the
+    /// only order the driver takes.
+    pub fn inside(&mut self, bytes: Vec<u8>, parent: usize, offset: u64) -> usize {
+        let length = bytes.len();
+        let at = self.keep(bytes);
+        self.address(at, length, Some((parent, offset)))
+    }
+
+    /// A frame as a structure holds one, for `count` items: where they are,
+    /// which the driver fills in, how many there are, and that whoever
+    /// reads the frame does not free them.
+    pub fn frame(count: usize) -> [u8; FRAME_BYTES] {
+        let mut frame = [0; FRAME_BYTES];
+        frame[8..12].copy_from_slice(&(count as u32).to_le_bytes());
+        frame
+    }
+
     /// Hold on to bytes the driver will read, and say where they are.
     fn keep(&mut self, bytes: Vec<u8>) -> u64 {
         let bytes = bytes.into_boxed_slice();
@@ -98,22 +130,24 @@ impl Message {
         frame.extend_from_slice(&[0; 4]);
         let frame_at = self.keep(frame);
         let parent = self.address(frame_at, FRAME_BYTES, None);
-        self.address(at, length, Some(parent));
+        self.address(at, length, Some((parent, 0)));
     }
 
     /// Write an address among the values and say where it sits, which is
-    /// how the driver finds it. The answer is which address this is, for
-    /// the one pointing inside it to name.
-    fn address(&mut self, at: u64, length: usize, inside: Option<usize>) -> usize {
+    /// how the driver finds it. `inside` is which address the bytes sit
+    /// inside of, and the offset of the field there that points at them.
+    /// The answer is which address this is, for one pointing inside it to
+    /// name.
+    fn address(&mut self, at: u64, length: usize, inside: Option<(usize, u64)>) -> usize {
         let which = self.addresses.len();
         self.addresses.push(self.data.len() as u64);
         self.data.extend_from_slice(&ADDRESS.to_le_bytes());
         self.data.extend_from_slice(&inside.map_or(0, |_| INSIDE_ANOTHER).to_le_bytes());
         self.data.extend_from_slice(&at.to_le_bytes());
         self.data.extend_from_slice(&(length as u64).to_le_bytes());
-        self.data.extend_from_slice(&(inside.unwrap_or(0) as u64).to_le_bytes());
-        // The address inside the frame is the frame's first field.
-        self.data.extend_from_slice(&0u64.to_le_bytes());
+        let (parent, offset) = inside.unwrap_or((0, 0));
+        self.data.extend_from_slice(&(parent as u64).to_le_bytes());
+        self.data.extend_from_slice(&offset.to_le_bytes());
         self.pointed += (length as u64).next_multiple_of(WORD);
         which
     }
@@ -161,9 +195,39 @@ impl<'a> Answer<'a> {
         Ok(i32::from_le_bytes(self.take(4)?.try_into().expect("four bytes")))
     }
 
+    pub fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("four bytes")))
+    }
+
+    /// A number of eight bytes, written where it falls, as the far side's
+    /// libraries write one among the values.
+    pub fn u64(&mut self) -> Result<u64> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().expect("eight bytes")))
+    }
+
     /// A truth value: a byte, padded to four as everything is.
     pub fn bool(&mut self) -> Result<bool> {
         Ok(self.take(4)?[0] != 0)
+    }
+
+    /// The bytes the next address in the reply points at, as [`pointed`]
+    /// reads them, where a run of none may point nowhere: the far side's
+    /// libraries hand an empty list over with no room behind it.
+    ///
+    /// [`pointed`]: Answer::pointed
+    pub fn buffer(&mut self) -> Result<&'a [u8]> {
+        let raw = self.take(ADDRESS_BYTES)?;
+        let kind = u32::from_le_bytes(raw[0..4].try_into().expect("four bytes"));
+        if kind != ADDRESS {
+            bail!("the reply holds {kind:#x} where an address was expected");
+        }
+        let at = u64::from_le_bytes(raw[8..16].try_into().expect("eight bytes"));
+        let length = u64::from_le_bytes(raw[16..24].try_into().expect("eight bytes"));
+        match (at, length) {
+            (_, 0) => Ok(&[]),
+            (0, _) => bail!("the reply holds {length} bytes said to be nowhere"),
+            _ => Ok(unsafe { std::slice::from_raw_parts(at as *const u8, length as usize) }),
+        }
     }
 
     /// The bytes an address in the reply points at. The driver has already
@@ -275,10 +339,63 @@ mod tests {
                 let inside = u64::from_le_bytes(raw[24..32].try_into().unwrap());
                 let bytes = unsafe { std::slice::from_raw_parts(points as *const u8, length) }.to_vec();
                 assert_eq!(u32::from_le_bytes(raw[0..4].try_into().unwrap()), ADDRESS);
-                assert_eq!(u64::from_le_bytes(raw[32..40].try_into().unwrap()), 0);
                 (flags, inside, bytes)
             })
             .collect()
+    }
+
+    /// The offset of the field each address's bytes are pointed at from,
+    /// in the structure it sits inside.
+    fn offsets(m: &Message) -> Vec<u64> {
+        m.addresses.iter().map(|at| u64::from_le_bytes(m.data[*at as usize + 32..*at as usize + 40].try_into().unwrap())).collect()
+    }
+
+    #[test]
+    fn a_run_of_bytes_sits_at_the_start_of_its_frame() {
+        let mut m = Message::call("a.b@1.0::IC");
+        m.bytes(&[1, 2]);
+        assert_eq!(offsets(&m), vec![0, 0]);
+    }
+
+    #[test]
+    fn a_structure_and_its_parts_name_the_field_each_part_is_pointed_at_from() {
+        // A list of two parameters, the second with bytes of its own, the
+        // way the key service takes one: the list's frame, its items, and
+        // each item's bytes from the field sixteen bytes into it.
+        let mut m = Message::call("a.b@1.0::IC");
+        let frame = m.structure(Message::frame(2).to_vec());
+        let items = m.inside(vec![0; 64], frame, 0);
+        m.inside(Vec::new(), items, 16);
+        m.inside(vec![7; 3], items, 32 + 16);
+        let parts = written(&m);
+        assert_eq!(parts.iter().map(|p| p.0).collect::<Vec<_>>(), vec![0, INSIDE_ANOTHER, INSIDE_ANOTHER, INSIDE_ANOTHER]);
+        assert_eq!(parts.iter().map(|p| p.1).collect::<Vec<_>>(), vec![0, 0, 1, 1], "each part names the address it sits inside");
+        assert_eq!(offsets(&m), vec![0, 0, 16, 48]);
+        assert_eq!(u32::from_le_bytes(parts[0].2[8..12].try_into().unwrap()), 2, "the frame counts the items");
+        assert!(parts[2].2.is_empty(), "an item with no bytes still has its part, of none");
+        assert_eq!(parts[3].2, vec![7; 3]);
+        assert_eq!(m.pointed, 16 + 64 + 8, "a part of none takes no room");
+    }
+
+    #[test]
+    fn an_empty_run_in_a_reply_may_point_nowhere() {
+        let mut raw = ADDRESS.to_le_bytes().to_vec();
+        raw.extend_from_slice(&[0; ADDRESS_BYTES - 4]);
+        assert_eq!(Answer::new(&raw).buffer().unwrap(), &[] as &[u8]);
+        assert!(Answer::new(&raw).pointed().is_err(), "where something was asked for, nothing is still an error");
+        let mut nowhere = raw.clone();
+        nowhere[16..24].copy_from_slice(&5u64.to_le_bytes());
+        assert!(Answer::new(&nowhere).buffer().is_err(), "five bytes said to be nowhere");
+    }
+
+    #[test]
+    fn numbers_in_a_reply_are_read_where_they_fall() {
+        let mut raw = 3u32.to_le_bytes().to_vec();
+        raw.extend_from_slice(&(1u64 << 40).to_le_bytes());
+        let mut read = Answer::new(&raw);
+        assert_eq!(read.u32().unwrap(), 3);
+        assert_eq!(read.u64().unwrap(), 1 << 40);
+        assert!(read.u32().is_err());
     }
 
     #[test]

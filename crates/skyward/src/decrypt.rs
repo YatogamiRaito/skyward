@@ -75,7 +75,10 @@ impl Decryptor {
 fn unlock(closed: &[Closed], user: u32, credential: &[u8]) -> Result<Vec<Closed>, NotOpened> {
     let done = (|| {
         let binder = Binder::open()?;
-        let service = KeyMint::open(&binder)?;
+        // A phone that shipped before KeyMint serves its keys through the
+        // directory of hardware services; one with none still has KeyMint.
+        let hardware = Binder::hardware().ok();
+        let service = KeyMint::open(&binder, hardware.as_ref())?;
         data::unlock(&service, closed, user, credential)
     })();
     done.map_err(|e| match Refused::told_by(&e) {
@@ -140,7 +143,10 @@ pub fn with_data_keys<T>(work: impl FnOnce(Option<&KeyMint>) -> Result<T>) -> Re
             return work(None);
         }
         let binder = Binder::open()?;
-        let service = KeyMint::open(&binder)?;
+        // A phone that shipped before KeyMint serves its keys through the
+        // directory of hardware services; one with none still has KeyMint.
+        let hardware = Binder::hardware().ok();
+        let service = KeyMint::open(&binder, hardware.as_ref())?;
         work(Some(&service))
     })();
     done.map_err(|e| format!("{e:#}"))

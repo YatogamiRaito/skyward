@@ -1,3 +1,4 @@
+use crate::keymaster4::{self, Keymaster4};
 use crate::token::Token;
 use anyhow::{Context, Result};
 use skyward_binder::driver::{Binder, Handle};
@@ -120,17 +121,145 @@ pub struct Hardware {
     pub author: String,
 }
 
-/// The phone's key service, as this program talks to it.
+/// The phone's key service, as this program talks to it: KeyMint, or on a
+/// phone that shipped before it, Keymaster 4.0.
 pub struct KeyMint<'a> {
-    device: Handle<'a>,
+    device: Device<'a>,
+}
+
+enum Device<'a> {
+    Current(Current<'a>),
+    Older(Keymaster4<'a>),
 }
 
 impl<'a> KeyMint<'a> {
+    /// Reach the running key service, or say that none is: KeyMint where
+    /// the phone describes it, and otherwise Keymaster 4.0 through the
+    /// directory of hardware services, `hardware`, where the phone has one.
+    pub fn open(binder: &'a Binder, hardware: Option<&'a Binder>) -> Result<KeyMint<'a>> {
+        if service::declared(binder, SERVICE)? {
+            return Ok(KeyMint { device: Device::Current(Current::open(binder)?) });
+        }
+        let hardware = hardware.with_context(|| format!("the phone describes no {SERVICE}, and has no directory of hardware services"))?;
+        let older = Keymaster4::open(hardware)?.with_context(|| {
+            format!(
+                "neither {SERVICE} nor {}/{} is running; the phone's key service has to be started first",
+                keymaster4::INTERFACE,
+                keymaster4::INSTANCE
+            )
+        })?;
+        Ok(KeyMint { device: Device::Older(older) })
+    }
+
+    pub fn hardware(&self) -> Result<Hardware> {
+        match &self.device {
+            Device::Current(c) => c.hardware(),
+            Device::Older(k) => {
+                let said = k.describe()?;
+                // Keystore numbers Keymaster 4.0 as forty among the
+                // versions of KeyMint it numbers in hundreds.
+                Ok(Hardware { version: 40, security_level: said.security_level as i32, name: said.name, author: said.author })
+            }
+        }
+    }
+
+    /// Turn a key that only the storage hardware can use into the form it
+    /// takes for this start of the phone ([`Current::ephemeral_storage_key`]).
+    /// The phones here with Keymaster 4.0 keep no such key.
+    pub fn ephemeral_storage_key(&self, key: &[u8]) -> Result<Vec<u8>> {
+        match &self.device {
+            Device::Current(c) => c.ephemeral_storage_key(key),
+            Device::Older(_) => anyhow::bail!("the phone's table has its storage key held by the storage hardware, which Skyward takes only from KeyMint"),
+        }
+    }
+
+    /// What the key service says a key may be used for: each entry is a tag
+    /// and the number or length that came with it.
+    pub fn authorizations(&self, key_blob: &[u8], app_id: &[u8]) -> Result<Vec<(i32, i64)>> {
+        match &self.device {
+            Device::Current(c) => c.authorizations(key_blob, app_id),
+            Device::Older(k) => Ok(k
+                .characteristics(keymaster4::unmarked(key_blob)?, app_id)?
+                .into_iter()
+                .map(|g| match g.tag & TAG_KIND {
+                    KIND_BYTES | KIND_BIGNUM => (g.tag, g.bytes.len() as i64),
+                    _ => (g.tag, g.number as i64),
+                })
+                .collect()),
+        }
+    }
+
+    /// Undo an AES-GCM encryption the key service did with `key_blob`
+    /// ([`Current::gcm_decrypt`]). Keymaster 4.0 is never asked to renew a
+    /// key: one made under another build of the firmware than the one
+    /// running is turned down, and that stops the decryption here.
+    pub fn gcm_decrypt(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8], note: Option<&Token>) -> Result<Vec<u8>> {
+        match &self.device {
+            Device::Current(c) => c.gcm_decrypt(key_blob, app_id, nonce, body, note),
+            Device::Older(k) => {
+                let opened = k.begin(keymaster4::unmarked(key_blob)?, &keymaster4::gcm_parameters(app_id, nonce), note).map_err(|e| {
+                    match keymaster4::refused_with(&e) == Some(keymaster4::KEY_REQUIRES_UPGRADE) {
+                        true => e.context(
+                            "the recovery runs under another build of the phone's firmware than the system, and the key would have to be \
+                             renewed for it; it is left as it is so that the system can still use it",
+                        ),
+                        false => e,
+                    }
+                })?;
+                let decrypted = k.update(opened.handle, body).and_then(|mut out| {
+                    out.extend_from_slice(&k.finish(opened.handle)?);
+                    Ok(out)
+                });
+                if decrypted.is_err() {
+                    // A decryption that failed part way is let go of; one
+                    // the service closed itself is no longer there to drop.
+                    let _ = k.abort(opened.handle);
+                }
+                decrypted
+            }
+        }
+    }
+
+    /// Whether the secure world will unwrap the key at all
+    /// ([`Current::usable`]).
+    pub fn usable(&self, key_blob: &[u8], app_id: &[u8]) -> Result<()> {
+        match &self.device {
+            Device::Current(c) => c.usable(key_blob, app_id),
+            Device::Older(k) => {
+                let opened = k.begin(keymaster4::unmarked(key_blob)?, &keymaster4::gcm_parameters(app_id, &[0; NONCE_BYTES]), None)?;
+                k.abort(opened.handle)
+            }
+        }
+    }
+
+    /// The root of trust the secure world hands back with a decryption it
+    /// opens on `key_blob`, where it hands one back: Samsung's vold keeps
+    /// the one its storage keys were last opened under beside each (`rot`)
+    /// and refuses a key opened under another. KeyMint hands none back.
+    /// The decryption is dropped again, which reads nothing.
+    pub fn root_of_trust(&self, key_blob: &[u8], app_id: &[u8]) -> Result<Option<Vec<u8>>> {
+        match &self.device {
+            Device::Current(_) => Ok(None),
+            Device::Older(k) => {
+                let opened = k.begin(keymaster4::unmarked(key_blob)?, &keymaster4::gcm_parameters(app_id, &[0; NONCE_BYTES]), None)?;
+                k.abort(opened.handle)?;
+                Ok(opened.given.into_iter().find(|g| g.tag == keymaster4::ROOT_OF_TRUST).map(|g| g.bytes))
+            }
+        }
+    }
+}
+
+/// KeyMint, the key service of the newer kind.
+struct Current<'a> {
+    device: Handle<'a>,
+}
+
+impl<'a> Current<'a> {
     /// Reach the running key service, or say that none is.
-    pub fn open(binder: &'a Binder) -> Result<KeyMint<'a>> {
+    fn open(binder: &'a Binder) -> Result<Current<'a>> {
         let device = service::find(binder, SERVICE)?
             .with_context(|| format!("{SERVICE} is not running; the phone's key service has to be started first"))?;
-        Ok(KeyMint { device })
+        Ok(Current { device })
     }
 
     pub fn hardware(&self) -> Result<Hardware> {
