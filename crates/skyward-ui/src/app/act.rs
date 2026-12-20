@@ -930,11 +930,14 @@ impl App {
                 } else if s.place_open(s.backup_to) {
                     None
                 } else {
-                    Some(match (s.backup_to, &s.usb_drive) {
+                    Some(match (s.backup_to, s.drive_of(s.backup_to)) {
                         (Place::Storage, _) if s.data == Data::Erased => DATA_ERASED,
                         (Place::Storage, _) => DECRYPT_FIRST,
-                        (Place::UsbDrive, Some(UsbDrive::Unreadable(_))) => USB_DRIVE_UNREADABLE,
+                        (Place::UsbDrive, Some(Some(_))) => USB_DRIVE_UNREADABLE,
                         (Place::UsbDrive, _) => USB_DRIVE_WANTED,
+                        (Place::Card, Some(Some(UsbDrive::Adopted))) => CARD_ADOPTED,
+                        (Place::Card, Some(Some(_))) => CARD_UNREADABLE,
+                        (Place::Card, _) => CARD_WANTED,
                     })
                 };
                 let (name, note) = (s.backup_name.clone(), s.backup_note.clone());

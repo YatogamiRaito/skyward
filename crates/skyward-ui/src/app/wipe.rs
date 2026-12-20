@@ -331,7 +331,7 @@ mod tests {
         let mut app = App::new(Screen::CantStart, W, H, PPD);
         app.set_asked(Asked { reason: Some("RescueParty".into()), ..Asked::default() });
         assert_eq!(tap(&mut app, &f, &i, Action::RebootTo(Target::System)), vec![Effect::Reboot(Target::System)]);
-        let looked = vec![Effect::FindBackups { storage: false, usb: false }, Effect::MeasureWipe];
+        let looked = vec![Effect::FindBackups { storage: false, usb: false, card: false }, Effect::MeasureWipe];
         assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::FactoryReset)), looked);
         assert_eq!(app.screen(), Screen::FactoryReset);
         tap(&mut app, &f, &i, Action::ResetKeep(Keep::Nothing));
@@ -403,7 +403,7 @@ mod tests {
     fn a_reset_cut_off_shows_as_it_was_set_and_stays_to_be_gone_on_with_until_one_is_through() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
-        let looked = vec![Effect::FindBackups { storage: false, usb: false }, Effect::MeasureWipe];
+        let looked = vec![Effect::FindBackups { storage: false, usb: false, card: false }, Effect::MeasureWipe];
         assert_eq!(app.reset_cut_off(Keep::Backups, true), looked);
         assert_eq!(app.screen(), Screen::FactoryReset);
         assert_eq!((app.state.reset_keep, app.state.keep_systems, app.state.reset_unfinished), (Some(Keep::Backups), true, true));
@@ -456,7 +456,7 @@ mod tests {
         tap(&mut app, &f, &i, Action::WipeItem(Wipe::Art));
         tap(&mut app, &f, &i, Action::WipeItem(Wipe::Logs));
         assert_eq!(app.state.wipe_chosen(), (3, 9_600_000_000), "a part not measured yet adds nothing");
-        let looked = vec![Effect::FindBackups { storage: true, usb: false }, Effect::MeasureWipe];
+        let looked = vec![Effect::FindBackups { storage: true, usb: false, card: false }, Effect::MeasureWipe];
         assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::FactoryReset)), looked);
         assert_eq!(app.state.sizes.of(Part::Media), Some(9_000_000_000), "what was measured stays shown while it is measured anew");
         assert!(app.key(Key::Back, 0).is_empty(), "the reset page has measured for the page under it");
@@ -478,7 +478,7 @@ mod tests {
         tap(&mut app, &f, &i, Action::Open(Screen::Decrypt));
         assert_eq!(app.screen(), Screen::Decrypt);
         app.state.data = Data::Open;
-        let looked = vec![Effect::FindBackups { storage: true, usb: false }, Effect::MeasureWipe];
+        let looked = vec![Effect::FindBackups { storage: true, usb: false, card: false }, Effect::MeasureWipe];
         assert_eq!(app.key(Key::Back, 0), looked, "the backups are looked for and the parts measured now that they can be read");
         assert_eq!(app.screen(), Screen::FactoryReset);
         assert_eq!((app.state.sizes.of, app.state.sizes.of(Part::Data)), (Some((true, true)), None), "a partition open further is measured from nothing");
@@ -595,11 +595,11 @@ mod tests {
     fn the_wipe_page_looks_for_the_backups_and_the_second_system_wiping_takes() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
-        assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::Wipe)), vec![Effect::FindBackups { storage: false, usb: false }, Effect::MeasureWipe]);
+        assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::Wipe)), vec![Effect::FindBackups { storage: false, usb: false, card: false }, Effect::MeasureWipe]);
         let mut app = App::new(Screen::Home, W, H, PPD);
         app.state.dual_boot = true;
         app.state.data = Data::Open;
-        let looked = vec![Effect::FindBackups { storage: true, usb: false }, Effect::ReadSystems, Effect::MeasureWipe];
+        let looked = vec![Effect::FindBackups { storage: true, usb: false, card: false }, Effect::ReadSystems, Effect::MeasureWipe];
         assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::Wipe)), looked, "a phone that can hold a second system is asked of it");
     }
 

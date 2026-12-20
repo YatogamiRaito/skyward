@@ -457,6 +457,11 @@ pub struct Device {
     /// bootloader's place and leaves out EDL, which Samsung keeps closed.
     #[serde(default)]
     pub download_mode: bool,
+    /// Whether the phone has a microSD card slot: the recovery then looks
+    /// for a card put in, and the install, backup and restore pages offer
+    /// it as a place of its own beside internal storage and a USB drive.
+    #[serde(default)]
+    pub card_slot: bool,
     /// Whether the recovery's `reboot` command is Skyward's, which with no
     /// target starts the system with no reason. A Samsung kernel takes no
     /// reason as a normal start and clears the one that keeps the phone

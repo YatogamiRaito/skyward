@@ -19,6 +19,7 @@ const PARTS: [&str; 5] = ["boot", "system", "data", "media", "modem"];
 /// Where a backup goes, by name.
 const STORAGE: &str = "storage";
 const USB_DRIVE: &str = "usb_drive";
+const CARD: &str = "card";
 /// The logs the page that exports them offers, and where they go, by name,
 /// in the order of the page.
 const LOGS: [&str; 4] = ["recovery", "kernel", "system", "last_start"];
@@ -84,7 +85,7 @@ pub struct Install {
 pub struct Backup {
     /// The parts it takes: boot, system, data and modem.
     pub parts: Vec<String>,
-    /// Where it goes: storage, or usb_drive.
+    /// Where it goes: storage, usb_drive or card.
     pub to: String,
     pub compress: bool,
     pub verify: bool,
@@ -150,6 +151,7 @@ impl Settings {
                 to: match state.backup_to {
                     Place::Storage => STORAGE,
                     Place::UsbDrive => USB_DRIVE,
+                    Place::Card => CARD,
                 }
                 .to_string(),
                 compress: state.compress,
@@ -214,6 +216,7 @@ impl Settings {
         match self.backup.to.as_str() {
             STORAGE => state.backup_to = Place::Storage,
             USB_DRIVE => state.backup_to = Place::UsbDrive,
+            CARD => state.backup_to = Place::Card,
             _ => {}
         }
         state.compress = self.backup.compress;
@@ -515,4 +518,16 @@ mod tests {
         keeper.remade();
         keeper.due(dark.clone(), 20_000);
         assert_eq!(keeper.due(dark.clone(), 22_000), Some(dark), "erasing takes the file with it, so it is written again");
-    }}
+    }
+
+
+    #[test]
+    fn a_backup_to_the_microsd_card_is_kept() {
+        let state = State { backup_to: Place::Card, ..State::default() };
+        let text = Settings::of(&state).text();
+        assert!(text.contains("\"to\": \"card\""), "{text}");
+        let mut back = State::default();
+        Settings::read(&text).unwrap().apply(&mut back);
+        assert_eq!(back.backup_to, Place::Card);
+    }
+}

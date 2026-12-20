@@ -41,7 +41,7 @@ use skyward_ui::app::{
     App, Asked, BackupAt, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, DownloadEnd, Effect, EraseStop, FileKind, FileOp,
     FileRow, FileTask, FolderRefused, FsAction, FsRow, Have, Held, ItemEnd, ItemState, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log, LogSources,
     Missing, MountFailure, NotUnlocked, Part, PartKind, PartStop, Place, RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target,
-    Touch, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS, INSTALL_UNFINISHED, USB_DRIVE,
+    Touch, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS, INSTALL_UNFINISHED,
 };
 use skyward_ui::fmt::TimeZone;
 use skyward_ui::settings::{Keeper, Kept};
@@ -498,10 +498,7 @@ fn list_place(app: &mut App, place: Place, folder: String) -> Result<()> {
 /// Where `path`, from the top of `place`, is: internal storage is the
 /// owner's shared storage, where the data partition shows it.
 fn in_place(place: Place, path: &str) -> PathBuf {
-    let top = match place {
-        Place::Storage => Path::new(skyward_crypto::data::SDCARD),
-        Place::UsbDrive => Path::new(USB_DRIVE),
-    };
+    let top = Path::new(place.shown_at().unwrap_or(skyward_crypto::data::SDCARD));
     if path.is_empty() {
         top.to_path_buf()
     } else {
@@ -701,9 +698,9 @@ fn held(m: &skyward_backup::Manifest) -> Held {
 
 /// Look for backups in the places asked, the restore page showing what is
 /// found and saying why a place could not be looked in.
-fn find_backups(app: &mut App, storage: bool, usb: bool, now: u64) {
+fn find_backups(app: &mut App, storage: bool, usb: bool, card: bool, now: u64) {
     let mut found = Vec::new();
-    for (place, look) in [(Place::Storage, storage), (Place::UsbDrive, usb)] {
+    for (place, look) in [(Place::Storage, storage), (Place::UsbDrive, usb), (Place::Card, card)] {
         if look {
             match backups_at(place) {
                 Ok(mut there) => found.append(&mut there),
@@ -714,20 +711,16 @@ fn find_backups(app: &mut App, storage: bool, usb: bool, now: u64) {
     app.set_backups(found);
 }
 
-/// Change the backups kept in `place` as `change` does; a USB drive, shown
-/// read-only, is made writable for it and read-only again after.
+/// Change the backups kept in `place` as `change` does; a USB drive or a
+/// microSD card, shown read-only, is made writable for it and read-only
+/// again after.
 fn change_backups(place: Place, change: impl FnOnce() -> Result<()>) -> Result<()> {
-    let drive = Path::new(USB_DRIVE);
-    if place == Place::UsbDrive {
-        skyward_block::mount::remount_writable(drive, true)?;
-    }
+    let Some(drive) = place.shown_at().map(Path::new) else { return change() };
+    skyward_block::mount::remount_writable(drive, true)?;
     let changed = change();
-    if place == Place::UsbDrive {
-        let read_only = skyward_block::mount::remount_writable(drive, false);
-        changed?;
-        return read_only;
-    }
-    changed
+    let read_only = skyward_block::mount::remount_writable(drive, false);
+    changed?;
+    read_only
 }
 
 /// Delete the backup in `folder` of `place`.
@@ -792,56 +785,102 @@ fn unix_ms_now() -> Result<i64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH).context("the clock is before 1970")?.as_millis() as i64)
 }
 
-/// The USB drive plugged in, and whether it is shown at [`USB_DRIVE`] or
-/// why it could not be.
+/// A USB drive plugged in or a microSD card put in, and whether it is
+/// shown where its place is or why it could not be.
 struct Plugged {
     drive: Drive,
     shown: Result<(), String>,
 }
 
-/// Look for the USB drive plugged in: one gone is taken away from where it
-/// was shown, even with files on it still open, and one found in two looks
-/// running is shown, the kernel having listed its partitions by then.
-/// `seen` is a drive found by the look before that is not shown yet. What
-/// the pages are told comes back when it changed.
-fn look_for_drive(plugged: &mut Option<Plugged>, seen: &mut Option<String>) -> Result<Option<Option<UsbDrive>>> {
-    let found = usb::drives()?.into_iter().find(Drive::ready);
-    if let Some(p) = plugged {
+/// A removable place the runtime looks after: the USB drive plugged into
+/// the port, or the microSD card put in the phone's slot. `seen` is a
+/// drive found by the look before that is not shown yet. On a phone whose
+/// configuration names no card slot the USB drive takes a card too, after
+/// any USB drive, as it did before the card was a place of its own.
+struct Watch {
+    place: Place,
+    takes_cards: bool,
+    plugged: Option<Plugged>,
+    seen: Option<String>,
+}
+
+impl Watch {
+    /// The watches of a phone with a card slot or without one.
+    fn of(card_slot: bool) -> Vec<Watch> {
+        let usb = Watch { place: Place::UsbDrive, takes_cards: !card_slot, plugged: None, seen: None };
+        let card = card_slot.then_some(Watch { place: Place::Card, takes_cards: true, plugged: None, seen: None });
+        std::iter::once(usb).chain(card).collect()
+    }
+
+    /// Whether `drive` is one this watch shows.
+    fn takes(&self, drive: &Drive) -> bool {
+        match self.place {
+            Place::Card => drive.card,
+            _ => !drive.card || self.takes_cards,
+        }
+    }
+
+    /// Where the drive is shown.
+    fn at(&self) -> &'static Path {
+        Path::new(self.place.shown_at().expect("a watched place is removable"))
+    }
+
+    /// What the drive is called in the log.
+    fn named(&self) -> &'static str {
+        match self.place {
+            Place::Card => "microSD card",
+            _ => "USB drive",
+        }
+    }
+}
+
+/// Look for the drive of `watch` among those the kernel lists, `listed`:
+/// one gone is taken away from where it was shown, even with files on it
+/// still open, and one found in two looks running is shown, the kernel
+/// having listed its partitions by then. A card Android made part of
+/// internal storage is not mounted: nothing on it can be read. What the
+/// pages are told comes back when it changed.
+fn look_for_drive(watch: &mut Watch, listed: &[Drive]) -> Result<Option<Option<UsbDrive>>> {
+    let card = watch.place == Place::Card;
+    let found = listed.iter().filter(|d| watch.takes(d)).find(|d| d.ready()).cloned();
+    if let Some(p) = &watch.plugged {
         if found.is_some_and(|d| d.disk == p.drive.disk) {
             return Ok(None);
         }
         if p.shown.is_ok() {
-            skyward_block::mount::umount_detach(Path::new(USB_DRIVE))?;
+            skyward_block::mount::umount_detach(watch.at())?;
         }
-        skyward_sys::kmsg(&format!("USB drive {} is gone", p.drive.disk))?;
-        *plugged = None;
-        *seen = None;
+        skyward_sys::kmsg(&format!("{} {} is gone", watch.named(), p.drive.disk))?;
+        watch.plugged = None;
+        watch.seen = None;
         return Ok(Some(None));
     }
     let Some(drive) = found else {
-        *seen = None;
+        watch.seen = None;
         return Ok(None);
     };
-    if seen.as_deref() != Some(drive.disk.as_str()) {
-        *seen = Some(drive.disk.clone());
+    if watch.seen.as_deref() != Some(drive.disk.as_str()) {
+        watch.seen = Some(drive.disk.clone());
         return Ok(None);
     }
-    let shown = match usb::mount(&drive, Path::new(USB_DRIVE)) {
-        Ok((part, filesystem)) => {
-            skyward_sys::kmsg(&format!("USB drive {part} shown at {USB_DRIVE} as {filesystem}"))?;
-            Ok(())
-        }
-        Err(e) => {
-            skyward_sys::kmsg(&format!("USB drive {} not shown: {e:#}", drive.disk))?;
-            Err(format!("{e:#}"))
+    let (shown, told) = if drive.adopted {
+        let why = "Android made it part of internal storage: its partitions are encrypted";
+        skyward_sys::kmsg(&format!("{} {} not shown: {why}", watch.named(), drive.disk))?;
+        (Err(why.to_string()), if card { UsbDrive::Adopted } else { UsbDrive::Unreadable(why.to_string()) })
+    } else {
+        match usb::mount(&drive, watch.at()) {
+            Ok((part, filesystem)) => {
+                skyward_sys::kmsg(&format!("{} {part} shown at {} as {filesystem}", watch.named(), watch.at().display()))?;
+                (Ok(()), UsbDrive::Shown)
+            }
+            Err(e) => {
+                skyward_sys::kmsg(&format!("{} {} not shown: {e:#}", watch.named(), drive.disk))?;
+                (Err(format!("{e:#}")), UsbDrive::Unreadable(format!("{e:#}")))
+            }
         }
     };
-    let told = match &shown {
-        Ok(()) => UsbDrive::Shown,
-        Err(why) => UsbDrive::Unreadable(why.clone()),
-    };
-    *plugged = Some(Plugged { drive, shown });
-    *seen = None;
+    watch.plugged = Some(Plugged { drive, shown });
+    watch.seen = None;
     Ok(Some(Some(told)))
 }
 
@@ -1135,7 +1174,7 @@ enum Incoming {
     Arrived,
     Input(Event),
     Asked(Call),
-    Drive(Option<UsbDrive>),
+    Drive(Place, Option<UsbDrive>),
 }
 
 /// What a request on the recovery socket comes to. adbd asks for fastboot
@@ -1602,9 +1641,9 @@ struct Pages<'a> {
     skyward_updater: Option<updates::Worker>,
     /// The terminal page's shell, from when the page first asks for one.
     shell: Option<pty::Shell>,
-    /// The USB drive plugged in, looked for each second.
-    plugged: Option<Plugged>,
-    seen: Option<String>,
+    /// The USB drive plugged in and, on a phone with a card slot, the
+    /// microSD card put in, looked for each second.
+    watches: Vec<Watch>,
     drive_at: Instant,
 }
 
@@ -1711,6 +1750,7 @@ impl<'a> Pages<'a> {
         // The pages speak only the languages the interface typeface draws.
         app.speak_only(Lang::drawn_by(|ch| fonts.body.has(ch)));
         app.state.download_mode = cfg.device.download_mode;
+        app.state.card_slot = cfg.device.card_slot;
         // The device's own starting brightness, which a brightness kept
         // from an earlier start then takes the place of.
         if let Some(start) = cfg.display.start_brightness.filter(|b| (0.02..=1.0).contains(b)) {
@@ -1889,8 +1929,7 @@ impl<'a> Pages<'a> {
             skyward_checker: None,
             skyward_updater: None,
             shell: None,
-            plugged: None,
-            seen: None,
+            watches: Watch::of(cfg.device.card_slot),
             drive_at: Instant::now(),
         })
     }
@@ -2094,12 +2133,17 @@ impl<'a> Pages<'a> {
             self.readings.ask();
             self.asked = Some(Instant::now());
         }
-        let mut drive_told = None;
+        let mut drive_told = Vec::new();
         // A drive is looked for each second while the panel is lit, and
         // seldom while it is dark, where nothing shows it.
         let drive_every = if lit { 1 } else { DARK_WAIT_MS / 1000 };
         if self.drive_at.elapsed().as_secs() >= drive_every {
-            drive_told = look_for_drive(&mut self.plugged, &mut self.seen)?;
+            let listed = usb::drives()?;
+            for watch in &mut self.watches {
+                if let Some(told) = look_for_drive(watch, &listed)? {
+                    drive_told.push((watch.place, told));
+                }
+            }
             self.drive_at = Instant::now();
         }
         self.installer_told(now)?;
@@ -3064,7 +3108,7 @@ impl Pages<'_> {
     /// the recovery socket, each answered as the recovery stands when its
     /// turn comes, and touches and keys. What the pages ask for is done in
     /// the order they ask.
-    fn take_in(&mut self, drive_told: Option<Option<UsbDrive>>, now: u64) -> Result<()> {
+    fn take_in(&mut self, drive_told: Vec<(Place, Option<UsbDrive>)>, now: u64) -> Result<()> {
         let (requests, left) = match &self.control {
             Some(c) => c.requests(),
             None => (Vec::new(), Vec::new()),
@@ -3077,13 +3121,13 @@ impl Pages<'_> {
             .arriving
             .take()
             .into_iter()
-            .chain(drive_told.map(Incoming::Drive))
+            .chain(drive_told.into_iter().map(|(place, drive)| Incoming::Drive(place, drive)))
             .chain(requests.into_iter().map(Incoming::Asked))
             .chain(self.inputs.read()?.into_iter().map(Incoming::Input));
         for came in incoming {
             let effects = match came {
                 Incoming::Arrived => self.app.arrive(),
-                Incoming::Drive(drive) => self.app.set_usb_drive(drive),
+                Incoming::Drive(place, drive) => self.app.set_drive(place, drive),
                 Incoming::Asked(call) => {
                     skyward_sys::kmsg(&format!("asked on the recovery socket: {:?}", call.request))?;
                     match call.request {
@@ -3275,7 +3319,7 @@ impl Pages<'_> {
                 self.restores_whole = self.cfg.backup.data_whole && parts[skyward_ui::app::DATA_PART];
                 self.backuper.as_ref().context("no computer serves a backup")?.choose(parts);
             }
-            Effect::FindBackups { storage, usb } => find_backups(&mut self.app, storage, usb, now),
+            Effect::FindBackups { storage, usb, card } => find_backups(&mut self.app, storage, usb, card, now),
             Effect::DeleteBackup { place, name } => {
                 let deleted = delete_backup(place, &backups_in(place).join(&name)).map_err(|e| format!("{e:#}"));
                 return Ok(self.app.backup_deleted(deleted, now));
@@ -3739,7 +3783,7 @@ impl Pages<'_> {
                 return Ok(());
             }
         };
-        let remount = (place == Place::UsbDrive).then(|| PathBuf::from(USB_DRIVE));
+        let remount = place.shown_at().map(PathBuf::from);
         let task = backup::BackupTask { into, ownership, verify, remount, ..self.backup_task(parts, compress, called)? };
         self.backuper = Some(backup::Worker::start(backup::Task::Backup(task))?);
         self.app.backup_started(false, place, verify);
@@ -3960,6 +4004,22 @@ impl Pages<'_> {
 
 #[cfg(test)]
 mod tests {
+
+    fn drive(disk: &str, card: bool) -> Drive {
+        Drive { disk: disk.into(), parts: Vec::new(), card, adopted: false }
+    }
+
+    #[test]
+    fn a_card_is_its_own_place_on_a_phone_with_a_slot_and_the_usb_drive_s_on_one_without() {
+        let (usb, card) = (drive("sdg", false), drive("mmcblk0", true));
+        let with = Watch::of(true);
+        assert_eq!(with.iter().map(|w| w.place).collect::<Vec<_>>(), [Place::UsbDrive, Place::Card]);
+        assert!(with[0].takes(&usb) && !with[0].takes(&card), "the USB drive's watch leaves the card to its own");
+        assert!(with[1].takes(&card) && !with[1].takes(&usb));
+        let without = Watch::of(false);
+        assert_eq!(without.iter().map(|w| w.place).collect::<Vec<_>>(), [Place::UsbDrive]);
+        assert!(without[0].takes(&usb) && without[0].takes(&card), "as before the card had a place of its own");
+    }
     use super::*;
     use skyward_ui::app::LOGS;
 

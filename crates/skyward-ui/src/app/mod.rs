@@ -702,7 +702,7 @@ pub enum Effect {
     RestoreChosen([bool; 5]),
     /// Look for backups in the places that can be read, telling what is
     /// found with [`App::set_backups`].
-    FindBackups { storage: bool, usb: bool },
+    FindBackups { storage: bool, usb: bool, card: bool },
     /// Delete the backup in the folder `name` of `place`, telling how it
     /// went with [`App::backup_deleted`].
     DeleteBackup { place: Place, name: String },

@@ -1081,11 +1081,11 @@ fn main() -> Result<()> {
         }),
         ("179-file-info-dark-image", Screen::FileInfo, true, &|app| in_download(app, "skyward-recovery-ishtar.img")),
         ("180-install-opened-light-checking", Screen::Installing, false, &|app| {
-            app.state.source = Source::Opened { drive: false };
+            app.state.source = Source::Opened { drive: None };
             app.state.install = Install::Checking { size: 7_014_220_000, stage: None };
         }),
         ("181-install-opened-dark-usb", Screen::Installing, true, &|app| {
-            app.state.source = Source::Opened { drive: true };
+            app.state.source = Source::Opened { drive: Some(Place::UsbDrive) };
             app.state.install = Install::Checking { size: 104_857_600, stage: None };
         }),
         ("143-update-light-offline", Screen::Update, false, &|app| {

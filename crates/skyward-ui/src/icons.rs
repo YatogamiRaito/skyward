@@ -42,6 +42,9 @@ pub enum Icon {
     /// A flash drive: its metal end with two holes, and its body with a
     /// light.
     UsbDrive,
+    /// A memory card: its corner cut off and three contacts cut out of its
+    /// top.
+    Card,
     /// Two layers, one over the other, as the stock Settings' service
     /// assistant shows them.
     Layers,
@@ -241,6 +244,13 @@ const USB_DRIVE: &[Part] = &[
     cut(Shape::Fill("M14,17.05A1.25,1.25 0 1 1 14,19.55A1.25,1.25 0 1 1 14,17.05Z")),
 ];
 
+const CARD: &[Part] = &[
+    add(Shape::Fill("M10.5,4.6H15.6L19.5,8.5V21.4A2,2 0 0 1 17.5,23.4H10.5A2,2 0 0 1 8.5,21.4V6.6A2,2 0 0 1 10.5,4.6Z")),
+    cut(Shape::Fill("M11.35,6.6H11.95A0.35,0.35 0 0 1 12.3,6.95V9.25A0.35,0.35 0 0 1 11.95,9.6H11.35A0.35,0.35 0 0 1 11,9.25V6.95A0.35,0.35 0 0 1 11.35,6.6Z")),
+    cut(Shape::Fill("M13.55,6.6H14.15A0.35,0.35 0 0 1 14.5,6.95V9.25A0.35,0.35 0 0 1 14.15,9.6H13.55A0.35,0.35 0 0 1 13.2,9.25V6.95A0.35,0.35 0 0 1 13.55,6.6Z")),
+    cut(Shape::Fill("M15.75,6.6H16.35A0.35,0.35 0 0 1 16.7,6.95V9.25A0.35,0.35 0 0 1 16.35,9.6H15.75A0.35,0.35 0 0 1 15.4,9.25V6.95A0.35,0.35 0 0 1 15.75,6.6Z")),
+];
+
 const LAYERS: &[Part] = &[add(Shape::Fill(
     "M21.176,15.189C22.106,15.728 22.572,15.997 22.728,16.349C22.864,16.655 22.864,17.005 22.728,17.312C22.572,17.663 22.106,17.933 21.176,18.472\
      L16.215,21.341C15.409,21.808 15.005,22.042 14.576,22.133C14.196,22.214 13.804,22.214 13.425,22.133C12.995,22.041 12.592,21.808 11.785,21.341\
@@ -361,6 +371,7 @@ fn outline(icon: Icon) -> (&'static [Part], f32) {
         Icon::Terminal => (TERMINAL, 1.0),
         Icon::Usb => (USB, 1.0),
         Icon::UsbDrive => (USB_DRIVE, 1.0),
+        Icon::Card => (CARD, 1.0),
         Icon::Layers => (LAYERS, 1.0),
         Icon::Phone => (PHONE, 1.0),
         Icon::Lock => (LOCK, 1.0),
@@ -500,7 +511,7 @@ fn path(d: &str) -> tiny_skia::Path {
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 22] = [
+    const ALL: [Icon; 23] = [
         Icon::Install,
         Icon::Backup,
         Icon::Restore,
@@ -513,6 +524,7 @@ mod tests {
         Icon::Terminal,
         Icon::Usb,
         Icon::UsbDrive,
+        Icon::Card,
         Icon::Layers,
         Icon::Phone,
         Icon::Lock,

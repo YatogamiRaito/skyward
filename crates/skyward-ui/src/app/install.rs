@@ -14,8 +14,9 @@ pub enum Source {
     Computer,
     /// A file chosen in a place.
     File(Place),
-    /// A file opened in the file manager; `drive` for one on the USB drive.
-    Opened { drive: bool },
+    /// A file opened in the file manager; `drive`, the USB drive or the
+    /// microSD card it is on, for one on either.
+    Opened { drive: Option<Place> },
     /// A package on the phone the system asked to be installed before the
     /// recovery started; `security` for a security update.
     Asked { security: bool },
@@ -23,6 +24,18 @@ pub enum Source {
     Rescue,
     /// A computer on the WLAN, with `adb connect` and `adb sideload`.
     Network,
+}
+
+impl Source {
+    /// The USB drive or the microSD card the package is read from, which
+    /// is to stay in until it is read; none for any other source.
+    pub fn removable(self) -> Option<Place> {
+        match self {
+            Source::File(place) => place.shown_at().map(|_| place),
+            Source::Opened { drive } => drive,
+            Source::Computer | Source::Asked { .. } | Source::Rescue | Source::Network => None,
+        }
+    }
 }
 
 /// What the system asked of the recovery before it started, as the pages
@@ -399,7 +412,7 @@ impl App {
     /// Install the file of `size` bytes at the full `path`, opened in the
     /// file manager, as a file chosen in a place installs.
     pub(super) fn install_opened(&mut self, path: String, size: u64, now: u64) -> Vec<Effect> {
-        let source = Source::Opened { drive: std::path::Path::new(&path).starts_with(USB_DRIVE) };
+        let source = Source::Opened { drive: Place::holding(&path) };
         let name = file_name(&path);
         self.install_named(source, name, size, Effect::InstallPath(path), now)
     }

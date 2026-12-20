@@ -31,6 +31,9 @@ pub struct State {
     /// The phone's bootloader's own mode is Samsung's Download mode: the
     /// reboot page names it in the bootloader's place and leaves out EDL.
     pub download_mode: bool,
+    /// The phone has a microSD card slot, which the pages offer as a place
+    /// of its own.
+    pub card_slot: bool,
     pub dark: bool,
     /// The screen's brightness, as a share of the panel's normal maximum.
     pub brightness: f32,
@@ -209,6 +212,11 @@ pub struct State {
     /// of the drive.
     pub usb_drive: Option<UsbDrive>,
     pub drive: Folder,
+    /// The microSD card put in, as the runtime last found it, and the
+    /// folder of it a file to install is chosen in, its path from the top
+    /// of the card.
+    pub card: Option<UsbDrive>,
+    pub card_folder: Folder,
     /// The entry the file page describes.
     pub file: Option<FileRow>,
     pub fastboot: Fastboot,
@@ -319,6 +327,7 @@ impl Default for State {
             language_chosen: false,
             languages: Lang::ALL.to_vec(),
             download_mode: false,
+            card_slot: false,
             dark: false,
             brightness: START_BRIGHTNESS,
             // Two minutes.
@@ -392,6 +401,8 @@ impl Default for State {
             storage: Folder::new(""),
             usb_drive: None,
             drive: Folder::new(""),
+            card: None,
+            card_folder: Folder::new(""),
             file: None,
             fastboot: Fastboot { running: false, link: UsbLink::Unplugged },
             erase: Erase::default(),
@@ -524,6 +535,7 @@ impl State {
             Screen::Files => &self.files,
             Screen::Choose(Place::Storage) => &self.storage,
             Screen::Choose(Place::UsbDrive) => &self.drive,
+            Screen::Choose(Place::Card) => &self.card_folder,
             other => unreachable!("{other:?} lists no folder"),
         }
     }
@@ -533,16 +545,35 @@ impl State {
             Screen::Files => &mut self.files,
             Screen::Choose(Place::Storage) => &mut self.storage,
             Screen::Choose(Place::UsbDrive) => &mut self.drive,
+            Screen::Choose(Place::Card) => &mut self.card_folder,
             other => unreachable!("{other:?} lists no folder"),
         }
     }
 
     /// Whether the files of `place` can be read: internal storage once it
-    /// is open, a USB drive once the runtime shows it.
+    /// is open, a USB drive or a microSD card once the runtime shows it.
     pub fn place_open(&self, place: Place) -> bool {
         match place {
             Place::Storage => self.data.storage_open(),
-            Place::UsbDrive => self.usb_drive == Some(UsbDrive::Shown),
+            Place::UsbDrive | Place::Card => self.drive_of(place) == Some(&Some(UsbDrive::Shown)),
+        }
+    }
+
+    /// The removable place `place`, as the runtime last found it: none for
+    /// internal storage, which is not put in or pulled out.
+    pub fn drive_of(&self, place: Place) -> Option<&Option<UsbDrive>> {
+        match place {
+            Place::Storage => None,
+            Place::UsbDrive => Some(&self.usb_drive),
+            Place::Card => Some(&self.card),
+        }
+    }
+
+    pub(super) fn drive_mut(&mut self, place: Place) -> &mut Option<UsbDrive> {
+        match place {
+            Place::UsbDrive => &mut self.usb_drive,
+            Place::Card => &mut self.card,
+            Place::Storage => unreachable!("internal storage is not put in"),
         }
     }
 
@@ -629,6 +660,7 @@ impl State {
             Screen::Wlan => self.wlan.is_some(),
             Screen::SkywardUpdate => self.wlan.is_some() && self.recovery_partitions,
             Screen::Systems => self.dual_boot,
+            Screen::Choose(Place::Card) => self.card_slot,
             _ => true,
         }
     }

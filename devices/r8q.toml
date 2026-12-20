@@ -31,6 +31,13 @@ ab = false
 # Samsung: the bootloader's own mode is Download mode (`reboot,download`, the kernel's sec_debug table);
 # the reboot page offers it in the bootloader's place and leaves out EDL.
 download_mode = true
+# measured: the microSD slot is the SD host 8804000.sdhci (mmc0), its card told by GPIO 77 (cd-gpios in the kernel's
+# kona-sec-r8q-r03.dtsi, as in Samsung's own 4.19.113). In the recovery (2026-12-15 report, no card in) the host comes up
+# ("mmc0: SDHCI controller on 8804000.sdhci") and looks for a card ("card not present"); a card in is mmcblk0, its type
+# "SD". TeamWin's and OrangeFox's r8q trees mount it as /external_sd from /dev/block/mmcblk0p1, then the whole card.
+# The kernel reads FAT (vfat), exFAT (Samsung's sdfat) and NTFS (the old read-only ntfs). A card Android made internal
+# storage (GPT partitions android_meta and android_expand) is encrypted with a key on the data partition and not mounted.
+card_slot = true
 # measured (A2, 2026-12-11): `adb reboot` in recovery ran /system/bin/reboot, which said `reboot,shell`;
 # Samsung's kernel leaves the recovery restart reason standing for a reason it does not know, and the
 # phone came back to the recovery. Skyward's `reboot` gives no reason for no target, as its own

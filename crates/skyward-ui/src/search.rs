@@ -51,6 +51,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(INSTALL, HOME, Screen::Install, keys::INSTALL),
     entry(texts::install::title::FROM_STORAGE, INSTALL, Screen::Install, keys::FROM_STORAGE),
     entry(texts::install::title::FROM_USB_DRIVE, INSTALL, Screen::Install, keys::FROM_USB_DRIVE),
+    entry(texts::install::title::FROM_CARD, INSTALL, Screen::Choose(crate::app::Place::Card), keys::FROM_CARD),
     entry(texts::install::title::FROM_COMPUTER, INSTALL, Screen::Install, keys::FROM_COMPUTER),
     entry(page::BACKUP, HOME, Screen::Backup, keys::BACKUP),
     entry(page::RESTORE, HOME, Screen::Restore, keys::RESTORE),
@@ -164,6 +165,14 @@ mod tests {
         assert_eq!(titles("wjxt"), ["文件系统"]);
         assert_eq!(titles("fsck"), ["文件系统"]);
         assert_eq!(titles("genghuan"), ["文件系统"]);
+    }
+
+    #[test]
+    fn the_microsd_card_is_found_where_the_phone_has_a_slot() {
+        let card = crate::app::Screen::Choose(crate::app::Place::Card);
+        let titles = |found: Vec<&Entry>| found.iter().map(|e| Lang::En.pick(e.title)).collect::<Vec<_>>();
+        assert_eq!(titles(find_on("microsd", Lang::En, |_| true)), ["Install from a microSD card"]);
+        assert!(find_on("microsd", Lang::En, |s| s != card).is_empty());
     }
 
     #[test]

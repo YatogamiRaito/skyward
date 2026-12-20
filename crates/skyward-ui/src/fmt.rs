@@ -934,6 +934,18 @@ pub fn erase_request_refusal(l: Lang, r: &Refusal, codename: &str) -> String {
 }
 
 /// What went wrong installing a package from `source`, and the details
+/// Of three texts, the one for where a package from `source` is read:
+/// `plain` for one that is not on a removable place, `usb` for one on the
+/// USB drive and `card` for one on the microSD card, each of which is to
+/// stay in until the package is read.
+pub fn by_drive(source: Source, plain: Text, usb: Text, card: Text) -> Text {
+    match source.removable() {
+        Some(Place::Card) => card,
+        Some(_) => usb,
+        None => plain,
+    }
+}
+
 /// behind it when there are any.
 pub fn failure(l: Lang, f: &Failure, source: Source) -> (String, Option<String>) {
     use texts::install::failed;
@@ -948,8 +960,7 @@ pub fn failure(l: Lang, f: &Failure, source: Source) -> (String, Option<String>)
                 (Trouble::NoSpace, _) => failed::NO_SPACE,
                 (Trouble::Transfer, Source::Computer | Source::Rescue) => failed::TRANSFER_CABLE,
                 (Trouble::Transfer, Source::Network) => failed::TRANSFER_WLAN,
-                (Trouble::Transfer, Source::File(Place::Storage) | Source::Opened { drive: false } | Source::Asked { .. }) => failed::TRANSFER,
-                (Trouble::Transfer, Source::File(Place::UsbDrive) | Source::Opened { drive: true }) => failed::TRANSFER_DRIVE,
+                (Trouble::Transfer, _) => by_drive(source, failed::TRANSFER, failed::TRANSFER_DRIVE, failed::TRANSFER_CARD),
                 (Trouble::Write, _) => failed::WRITE,
                 (Trouble::Verify, _) => failed::VERIFY,
                 (Trouble::PostInstall, _) => failed::POST_INSTALL,
@@ -960,10 +971,7 @@ pub fn failure(l: Lang, f: &Failure, source: Source) -> (String, Option<String>)
         }
         Failure::Script(code) => (failed::script(l, code), None),
         Failure::Disconnected => (said(failed::DISCONNECTED), None),
-        Failure::Unreadable(why) => match source {
-            Source::File(Place::UsbDrive) | Source::Opened { drive: true } => (said(failed::UNREADABLE_DRIVE), Some(why.clone())),
-            _ => (said(failed::UNREADABLE), Some(why.clone())),
-        },
+        Failure::Unreadable(why) => (said(by_drive(source, failed::UNREADABLE, failed::UNREADABLE_DRIVE, failed::UNREADABLE_CARD)), Some(why.clone())),
         Failure::Changed => match sent(source) {
             true => (said(failed::CHANGED_SENT), None),
             false => (said(failed::CHANGED_READ), None),
@@ -1599,6 +1607,12 @@ mod tests {
         assert_eq!(failure(HANS, &Failure::Unreadable(gone.into()), file), ("读取文件失败。".into(), Some(gone.into())));
         let pulled = failure(HANS, &Failure::Unreadable(gone.into()), Source::File(Place::UsbDrive));
         assert_eq!(pulled.0, "读取文件失败，请检查 U 盘连接后重试。", "a drive that came out is checked first");
+        let card = failure(Lang::En, &Failure::Unreadable(gone.into()), Source::File(Place::Card));
+        assert_eq!(card.0, "Couldn't read the file. Check the microSD card, then try again.");
+        let opened = failure(Lang::En, &Failure::Engine(1), Source::Opened { drive: Some(Place::Card) });
+        use crate::texts::install::failed;
+        assert_eq!(by_drive(Source::Opened { drive: Some(Place::Card) }, failed::TRANSFER, failed::TRANSFER_DRIVE, failed::TRANSFER_CARD), failed::TRANSFER_CARD);
+        assert!(opened.1.is_some(), "an engine's failure gives its code");
     }
 
     #[test]

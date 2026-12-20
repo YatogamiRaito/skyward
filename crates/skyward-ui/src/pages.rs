@@ -946,13 +946,16 @@ pub fn install(cx: &Ctx) -> Frame {
     };
     // The drive's page waits for one to be plugged in, and says why one
     // that is cannot be read.
-    let usb = match &cx.state.usb_drive {
-        Some(UsbDrive::Shown) => texts::install::CHOOSE_ON_USB_DRIVE,
-        Some(UsbDrive::Unreadable(_)) => texts::usb_drive::UNREADABLE,
-        None => texts::usb_drive::WANTED,
-    };
+    let usb = drive_said(Place::UsbDrive, &cx.state.usb_drive, texts::install::CHOOSE_ON_USB_DRIVE);
     rows.push(Row::new(install_title(l, Source::File(Place::Storage))).icon(BLUE, Icon::Phone).subtitle(l.pick(storage)));
     rows.push(Row::new(install_title(l, Source::File(Place::UsbDrive))).icon(PURPLE, Icon::UsbDrive).subtitle(l.pick(usb)));
+    // A phone with a card slot reads a microSD card as it reads a drive.
+    let mut ways = vec![from_storage, Action::Open(Screen::Choose(Place::UsbDrive))];
+    if cx.state.card_slot {
+        let card = drive_said(Place::Card, &cx.state.card, texts::install::CHOOSE_ON_CARD);
+        rows.push(Row::new(install_title(l, Source::File(Place::Card))).icon(ORANGE, Icon::Card).subtitle(l.pick(card)));
+        ways.push(Action::Open(Screen::Choose(Place::Card)));
+    }
     let sideload = l.pick(texts::install::SIDELOAD);
     rows.push(Row::new(install_title(l, Source::Computer)).icon(GREEN, Icon::Usb).subtitle(sideload));
     // Over the WLAN, where the phone has one: once a network is joined.
@@ -965,10 +968,11 @@ pub fn install(cx: &Ctx) -> Frame {
         rows.push(Row::new(install_title(l, Source::Network)).icon(BLUE, Icon::Wlan).subtitle(how));
     }
     let methods = widgets::list(&mut c, t, f, y, &rows);
-    let from_usb = Action::Open(Screen::Choose(Place::UsbDrive));
-    let ways = [from_storage, from_usb, Action::Sideload, Action::SideloadNetwork];
-    let ways = &ways[..if wlan { 4 } else { 3 }];
-    let mut out = hits(&methods.rows[methods.rows.len() - ways.len()..], ways);
+    ways.push(Action::Sideload);
+    if wlan {
+        ways.push(Action::SideloadNetwork);
+    }
+    let mut out = hits(&methods.rows[methods.rows.len() - ways.len()..], &ways);
     // A phone that can hold a second system installs one from here too.
     let what = l.pick(match cx.state.dual_boot {
         true => texts::install::WHAT_WITH_SECOND_SYSTEM,
@@ -997,6 +1001,7 @@ fn install_title(l: Lang, source: Source) -> &'static str {
         Source::Computer => title::FROM_COMPUTER,
         Source::File(Place::Storage) => title::FROM_STORAGE,
         Source::File(Place::UsbDrive) => title::FROM_USB_DRIVE,
+        Source::File(Place::Card) => title::FROM_CARD,
         Source::Opened { .. } => title::FROM_FILES,
         Source::Asked { security: false } => title::SYSTEM_UPDATE,
         Source::Asked { security: true } => title::SECURITY_UPDATE,
@@ -1010,7 +1015,23 @@ fn place_name(l: Lang, place: Place) -> &'static str {
     l.pick(match place {
         Place::Storage => texts::place::STORAGE,
         Place::UsbDrive => texts::place::USB_DRIVE,
+        Place::Card => texts::place::CARD,
     })
+}
+
+/// What a USB drive or a microSD card, `place`, is said to be on the
+/// pages that offer it, by how the runtime found it, `drive`: `shown` once
+/// its files can be read.
+fn drive_said(place: Place, drive: &Option<UsbDrive>, shown: Text) -> Text {
+    let card = place == Place::Card;
+    match drive {
+        Some(UsbDrive::Shown) => shown,
+        Some(UsbDrive::Adopted) if card => texts::card::ADOPTED,
+        Some(UsbDrive::Unreadable(_) | UsbDrive::Adopted) if card => texts::card::UNREADABLE,
+        Some(UsbDrive::Unreadable(_) | UsbDrive::Adopted) => texts::usb_drive::UNREADABLE,
+        None if card => texts::card::WANTED,
+        None => texts::usb_drive::WANTED,
+    }
 }
 
 /// A one-line card on how things stand.
@@ -1238,8 +1259,7 @@ fn installing_on(cx: &Ctx, mut c: Canvas) -> (Canvas, Vec<Hit>, Option<Rows>, f3
                 Source::Computer => texts::installing::CANCEL_ENDS_SIDELOAD,
                 Source::Network => texts::installing::CANCEL_ENDS_WLAN_SIDELOAD,
                 Source::Rescue => texts::installing::CANCEL_LEAVES_RESCUE,
-                Source::File(Place::Storage) | Source::Opened { drive: false } | Source::Asked { .. } => texts::installing::CANCEL,
-                Source::File(Place::UsbDrive) | Source::Opened { drive: true } => texts::installing::CANCEL_KEEP_USB_DRIVE,
+                source => fmt::by_drive(source, texts::installing::CANCEL, texts::installing::CANCEL_KEEP_USB_DRIVE, texts::installing::CANCEL_KEEP_CARD),
             });
             widgets::footnote(&mut c, t, f, y, note)
         }
@@ -1249,8 +1269,11 @@ fn installing_on(cx: &Ctx, mut c: Canvas) -> (Canvas, Vec<Hit>, Option<Rows>, f3
             match s.source {
                 Source::Computer | Source::Rescue => widgets::footnote(&mut c, t, f, y, l.pick(texts::installing::KEEP_CABLE)),
                 Source::Network => widgets::footnote(&mut c, t, f, y, l.pick(texts::installing::KEEP_WLAN)),
-                Source::File(Place::Storage) | Source::Opened { drive: false } | Source::Asked { .. } => y,
-                Source::File(Place::UsbDrive) | Source::Opened { drive: true } => widgets::footnote(&mut c, t, f, y, l.pick(texts::installing::KEEP_USB_DRIVE)),
+                source if source.removable().is_none() => y,
+                source => {
+                    let keep = fmt::by_drive(source, texts::installing::KEEP_USB_DRIVE, texts::installing::KEEP_USB_DRIVE, texts::installing::KEEP_CARD);
+                    widgets::footnote(&mut c, t, f, y, l.pick(keep))
+                }
             }
         }
         Install::Choosing(choice) => {
@@ -1391,8 +1414,7 @@ fn installing_on(cx: &Ctx, mut c: Canvas) -> (Canvas, Vec<Hit>, Option<Rows>, f3
             let keep = l.pick(match s.source {
                 Source::Computer | Source::Rescue => texts::flash::KEEP_CABLE,
                 Source::Network => texts::flash::KEEP_WLAN,
-                Source::File(Place::Storage) | Source::Opened { drive: false } | Source::Asked { .. } => texts::flash::KEEP_POWER,
-                Source::File(Place::UsbDrive) | Source::Opened { drive: true } => texts::flash::KEEP_USB_DRIVE,
+                source => fmt::by_drive(source, texts::flash::KEEP_POWER, texts::flash::KEEP_USB_DRIVE, texts::flash::KEEP_CARD),
             });
             widgets::footnote(&mut c, t, f, y, keep)
         }
@@ -1480,8 +1502,7 @@ fn until_installed(l: Lang, source: Source) -> &'static str {
     l.pick(match source {
         Source::Computer | Source::Rescue => texts::installing::UNTIL_KEEP_CABLE,
         Source::Network => texts::installing::UNTIL_KEEP_WLAN,
-        Source::File(Place::Storage) | Source::Opened { drive: false } | Source::Asked { .. } => texts::installing::UNTIL_KEEP_POWER,
-        Source::File(Place::UsbDrive) | Source::Opened { drive: true } => texts::installing::UNTIL_KEEP_USB_DRIVE,
+        source => fmt::by_drive(source, texts::installing::UNTIL_KEEP_POWER, texts::installing::UNTIL_KEEP_USB_DRIVE, texts::installing::UNTIL_KEEP_CARD),
     })
 }
 
@@ -1956,17 +1977,18 @@ pub fn backup(cx: &Ctx) -> Frame {
         (false, _) if s.data == Data::Erased => l.pick(texts::data::ERASED).to_string(),
         (false, _) => l.pick(texts::decrypt::NEEDED).to_string(),
     };
-    let usb = l.pick(match &s.usb_drive {
-        Some(UsbDrive::Shown) => texts::backup::CONNECTED,
-        Some(UsbDrive::Unreadable(_)) => texts::usb_drive::UNREADABLE,
-        None => texts::usb_drive::WANTED,
-    });
+    let usb = l.pick(drive_said(Place::UsbDrive, &s.usb_drive, texts::backup::CONNECTED));
     let on = |place| s.backup_computer.is_none() && s.backup_to == place;
     let mut rows = vec![
         Row::new(place_name(l, Place::Storage)).subtitle(&storage).trail(Trail::Check(on(Place::Storage))),
         Row::new(place_name(l, Place::UsbDrive)).subtitle(usb).trail(Trail::Check(on(Place::UsbDrive))),
     ];
     let mut tos = vec![Action::BackupTo(Place::Storage), Action::BackupTo(Place::UsbDrive)];
+    if s.card_slot {
+        let card = l.pick(drive_said(Place::Card, &s.card, texts::backup::CONNECTED));
+        rows.push(Row::new(place_name(l, Place::Card)).subtitle(card).trail(Trail::Check(on(Place::Card))));
+        tos.push(Action::BackupTo(Place::Card));
+    }
     for (line, title, how) in computers(s) {
         rows.push(Row::new(title).subtitle(how).trail(Trail::Check(s.backup_computer == Some(line))));
         tos.push(Action::BackupToComputer(line));
@@ -2361,6 +2383,7 @@ pub fn backup_job(cx: &Ctx) -> Frame {
                         _ if job.computer.is_some() => said::saved_to_computer(l, name),
                         Place::Storage => said::saved_to_storage(l, name),
                         Place::UsbDrive => said::saved_to_usb_drive(l, name),
+                        Place::Card => said::saved_to_card(l, name),
                     };
                     (l.pick(said::BACKUP_COMPLETE), GREEN, saved)
                 }
@@ -2385,10 +2408,12 @@ pub fn backup_job(cx: &Ctx) -> Frame {
                 (false, _, _) if line == Some(ComputerOn::Wlan) => said::BACKUP_KEEP_WLAN,
                 (false, _, Place::Storage) => said::BACKUP_KEEP_POWER,
                 (false, _, Place::UsbDrive) => said::BACKUP_KEEP_USB_DRIVE,
+                (false, _, Place::Card) => said::BACKUP_KEEP_CARD,
                 (true, Some(a), _) if !a.checking && line == Some(ComputerOn::Cable) => said::RESTORE_KEEP_CABLE,
                 (true, Some(a), _) if !a.checking && line == Some(ComputerOn::Wlan) => said::RESTORE_KEEP_WLAN,
                 (true, Some(a), Place::Storage) if !a.checking => said::RESTORE_KEEP_POWER,
                 (true, Some(a), Place::UsbDrive) if !a.checking => said::RESTORE_KEEP_USB_DRIVE,
+                (true, Some(a), Place::Card) if !a.checking => said::RESTORE_KEEP_CARD,
                 (true, _, _) => said::NOTHING_UNTIL_VERIFIED,
             };
             y = widgets::footnote(&mut c, t, f, y, l.pick(note));
@@ -3433,12 +3458,19 @@ pub fn files(cx: &Ctx) -> Frame {
 pub fn choose(cx: &Ctx, place: Place) -> Frame {
     let (s, l) = (cx.state, cx.state.lang);
     let unreadable;
-    let absent = match (place, &s.usb_drive) {
-        (Place::UsbDrive, None) => Some((l.pick(texts::choose::NO_USB_DRIVE), l.pick(texts::choose::CONNECT_USB_DRIVE))),
-        (Place::UsbDrive, Some(UsbDrive::Unreadable(why))) => {
+    let absent = match (place, s.drive_of(place)) {
+        (Place::UsbDrive, Some(None)) => Some((l.pick(texts::choose::NO_USB_DRIVE), l.pick(texts::choose::CONNECT_USB_DRIVE))),
+        (Place::Card, Some(None)) => Some((l.pick(texts::choose::NO_CARD), l.pick(texts::choose::CONNECT_CARD))),
+        (Place::Card, Some(Some(UsbDrive::Adopted))) => Some((l.pick(texts::card::ADOPTED), l.pick(texts::choose::CARD_ADOPTED))),
+        (Place::Card, Some(Some(UsbDrive::Unreadable(why)))) => {
+            unreadable = texts::choose::card_format(l, why);
+            Some((l.pick(texts::card::UNREADABLE), unreadable.as_str()))
+        }
+        (Place::UsbDrive, Some(Some(UsbDrive::Unreadable(why)))) => {
             unreadable = texts::choose::usb_drive_format(l, why);
             Some((l.pick(texts::usb_drive::UNREADABLE), unreadable.as_str()))
         }
+        (Place::UsbDrive, Some(Some(UsbDrive::Adopted))) => Some((l.pick(texts::usb_drive::UNREADABLE), l.pick(texts::choose::CARD_ADOPTED))),
         _ => None,
     };
     let empty = l.pick(texts::choose::NONE);
