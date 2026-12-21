@@ -68,8 +68,10 @@ const ERRORS: [(i32, &str); 9] = [
 ];
 
 /// Keystore's own mark on a key blob it keeps for a key service of the
-/// older kind, and what follows it: which service made the key.
-const COMPAT_MARK: &[u8; 8] = b"pKMblob\0";
+/// older kind, and the one byte that follows it: which service made the
+/// key. The mark's name ends in no zero of its own; the zero after it on a
+/// key of the hardware's is that byte.
+const COMPAT_MARK: &[u8; 7] = b"pKMblob";
 const COMPAT_HARDWARE: u8 = 0;
 
 /// The tag of the root of trust the secure world binds keys to, which
@@ -452,10 +454,13 @@ mod tests {
 
     #[test]
     fn keystores_mark_is_taken_off_a_hardware_key_and_a_software_key_is_turned_down() {
-        assert_eq!(unmarked(b"pKMblob\0\x00\x30\x82").unwrap(), b"\x30\x82", "as measured on the phone's metadata key");
+        // The first bytes of the Galaxy S20 FE's metadata key, read off the
+        // phone: the mark, one byte for the hardware, then the key.
+        let measured = [0x70, 0x4b, 0x4d, 0x62, 0x6c, 0x6f, 0x62, 0x00, 0x30, 0x82, 0x01, 0xf6];
+        assert_eq!(unmarked(&measured).unwrap(), [0x30, 0x82, 0x01, 0xf6]);
         assert_eq!(unmarked(b"\x30\x82\x01").unwrap(), b"\x30\x82\x01", "a blob with no mark is the service's own");
-        assert!(unmarked(b"pKMblob\0\x01rest").is_err(), "keystore's software service runs only in Android");
-        assert!(unmarked(b"pKMblob\0").is_err());
+        assert!(unmarked(b"pKMblob\x01rest").is_err(), "keystore's software service runs only in Android");
+        assert!(unmarked(b"pKMblob").is_err());
     }
 
     #[test]
