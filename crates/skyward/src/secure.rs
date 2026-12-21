@@ -170,6 +170,11 @@ pub fn prepare_hardware_directory(wanted: &[String]) -> Result<()> {
     fs::set_permissions(RECOVERY_LABELS, std::os::unix::fs::PermissionsExt::from_mode(0o755))
         .with_context(|| format!("open {RECOVERY_LABELS} to every user"))?;
     fs::copy(from, &into).with_context(|| format!("copy {} to {}", from.display(), into.display()))?;
+    // A recovery made on a phone that shipped with Android 11, the Galaxy
+    // S20 FE's, carries no description folder at all.
+    let folder = Path::new(RECOVERY_MANIFEST).parent().expect("the description is in a folder");
+    fs::create_dir_all(folder).with_context(|| format!("make {}", folder.display()))?;
+    fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(0o755)).with_context(|| format!("open {} to every user", folder.display()))?;
     fs::write(RECOVERY_MANIFEST, describe_hardware(wanted)?).with_context(|| format!("write {RECOVERY_MANIFEST}"))?;
     fs::set_permissions(RECOVERY_MANIFEST, std::os::unix::fs::PermissionsExt::from_mode(0o644))
         .with_context(|| format!("let every user read {RECOVERY_MANIFEST}"))?;
@@ -309,6 +314,12 @@ pub fn publish_descriptions(wanted: &[String]) -> Result<()> {
     fs::write(&to, skyward_programs::description::offering(&untold)?).with_context(|| format!("write {}", to.display()))?;
     fs::set_permissions(&to, std::os::unix::fs::PermissionsExt::from_mode(0o644)).with_context(|| format!("let every user read {}", to.display()))?;
     let rewritten = say_framework(into)?;
+    // A recovery that runs no service directory of the newer kind, as the
+    // Galaxy S20 FE's runs none, has none to tell; one started later reads
+    // these as it starts.
+    if crate::services::running(DIRECTORY_PROGRAM).is_none() && !Path::new(DIRECTORY_PROGRAM).exists() {
+        return Ok(());
+    }
     // The directory reads the descriptions once and keeps to them, so one
     // that read them before these were written has to start again to see
     // these. One an earlier run of the recovery service had start again
