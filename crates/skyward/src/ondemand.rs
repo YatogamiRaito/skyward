@@ -26,6 +26,11 @@ static UP: Mutex<Option<Vec<Service>>> = Mutex::new(None);
 
 /// Where the partitions are, and what of one holds its header.
 const BY_NAME: &str = "/dev/block/by-name";
+
+/// Where the keys of the data partition are kept, as a phone with A/B
+/// slots has it mounted when its partitions are; one without has it
+/// mounted by nothing.
+const METADATA: &str = "/metadata";
 const HEADER_BYTES: usize = 8192;
 
 /// Have the phone's keys started on demand, as `cfg` says to start them.
@@ -43,6 +48,11 @@ pub fn keys_up() -> Result<()> {
         return Ok(());
     }
     one_version()?;
+    let metadata = Path::new(METADATA);
+    if !skyward_block::mount::is_mount_point(metadata)? {
+        let filesystem = skyward_block::mount::mount_ro(&Path::new(BY_NAME).join("metadata"), metadata)?;
+        skyward_sys::kmsg(&format!("{METADATA} is mounted read-only ({filesystem}), for the keys it keeps"))?;
+    }
     let props = skyward_info::installed_props_without_slots()?;
     let found = secure::libraries().and_then(|libraries| keys::found_without_slots(libraries.as_deref()));
     let mut programs: Vec<Service> = cfg.services.iter().filter(|s| s.runs_on(&props)).cloned().collect();
