@@ -467,6 +467,7 @@ fn the_galaxy_s20_fe_s_keymaster_comes_up_behind_the_directory_of_hardware_servi
     let at = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/samsung/r8q");
     let partitions = PARTITIONS.iter().map(|name| Partition { name: name.to_string(), mounted: mounted(name).into(), at: at.join(name) }).collect();
     let properties: HashMap<String, String> = properties.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+    let lists: Vec<String> = ["vendor/etc/passwd", "odm/etc/passwd", "vendor/etc/group", "odm/etc/group"].iter().map(|list| at.join(list).to_string_lossy().into_owned()).collect();
     let steps = secure::steps(&Phone::read(partitions, properties, None).unwrap()).unwrap_or_else(|e| panic!("{e:#}"));
     assert_eq!(
         names(&steps),
@@ -481,6 +482,13 @@ fn the_galaxy_s20_fe_s_keymaster_comes_up_behind_the_directory_of_hardware_servi
         "Samsung's Gatekeeper, which says it registers mdfpp, is not the credential service; nothing is started for a boot control"
     );
     let found = secure::programs(&steps);
+    let known = skyward_sys::ueventd::accounts(&lists.iter().map(String::as_str).collect::<Vec<_>>());
+    for started in &found {
+        let handed = started.sockets.iter().flat_map(|socket| socket.user.iter().chain(&socket.group));
+        for account in started.service.user.iter().chain(&started.service.groups).chain(handed) {
+            assert!(skyward_sys::ueventd::account(&known, account).is_some(), "{} runs with the account {account}, which the phone gives no number", started.service.path);
+        }
+    }
     let at = |path: &str| found.iter().find(|s| s.service.path == path).unwrap_or_else(|| panic!("{path} is started"));
     let listeners = Service { groups: strings(&["root"]), ..program("/vendor/bin/qseecomd", &ON_VENDOR, "root", &[]) };
     assert_eq!(at("/vendor/bin/qseecomd").service, listeners, "started and not waited for: it sets no property");

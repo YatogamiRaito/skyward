@@ -9,7 +9,7 @@ pub const GROUP_FILES: [&str; 2] = ["/vendor/etc/group", "/odm/etc/group"];
 /// The accounts Android fixes once and for all. The rules, and the init
 /// scripts of the phone's own programs, name them rather than their
 /// numbers, and a recovery has no list of its own to look them up in.
-const ACCOUNTS: [(&str, u32); 33] = [
+const ACCOUNTS: [(&str, u32); 45] = [
     ("root", 0),
     ("system", 1000),
     ("radio", 1001),
@@ -36,12 +36,24 @@ const ACCOUNTS: [(&str, u32); 33] = [
     ("mtp", 1024),
     ("drmrpc", 1026),
     ("nfc", 1027),
+    ("sdcard_r", 1028),
     ("audioserver", 1041),
     ("cameraserver", 1047),
     ("shell", 2000),
+    ("cache", 2001),
+    ("diag", 2002),
+    ("net_bt_admin", 3001),
+    ("net_bt", 3002),
+    ("inet", 3003),
+    ("net_raw", 3004),
+    ("net_admin", 3005),
+    ("net_bw_stats", 3006),
+    ("net_bw_acct", 3007),
     ("readproc", 3009),
     ("wakelock", 3010),
     ("uhid", 3011),
+    ("everybody", 9997),
+    ("misc", 9998),
     ("nobody", 9999),
 ];
 
@@ -82,12 +94,16 @@ pub fn accounts(files: &[&str]) -> HashMap<String, u32> {
 }
 
 /// What a rule calls an account, as a number. The phone's own programs are
-/// given accounts of their own, numbered in their names.
+/// given accounts of their own, numbered in their names, and an init script
+/// may give the number itself, as the Galaxy S20 FE's does for a group of
+/// its credential service.
 pub fn account(known: &HashMap<String, u32>, name: &str) -> Option<u32> {
     if let Some(id) = known.get(name) {
         return Some(*id);
     }
-    name.strip_prefix("oem_").and_then(|n| n.parse().ok())
+    let number = name.strip_prefix("oem_").unwrap_or(name);
+    // `parse` would take a sign, which names no account.
+    if number.bytes().all(|b| b.is_ascii_digit()) { number.parse().ok() } else { None }
 }
 
 /// The device-node rules in a ueventd file, in the order they are written:
@@ -225,6 +241,15 @@ mod tests {
     fn a_phones_own_accounts_are_read_from_its_name_for_them() {
         let parsed = rules("/dev/diag 0660 system oem_2901\n", &known());
         assert_eq!(parsed[0].gid, 2901);
+    }
+
+    #[test]
+    fn an_account_may_be_given_by_its_number() {
+        assert_eq!(account(&known(), "5678"), Some(5678));
+        assert_eq!(account(&known(), "inet"), Some(3003));
+        for odd in ["", "oem_", "+5", "-1", "5678x", "4294967296"] {
+            assert_eq!(account(&known(), odd), None, "{odd}");
+        }
     }
 
     #[test]
