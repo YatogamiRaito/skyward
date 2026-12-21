@@ -63,6 +63,46 @@ const RECOVERY_LABELS: &str = "/system/etc/selinux";
 const HARDWARE_DRIVER: &str = "/dev/hwbinder";
 const HARDWARE_DRIVER_NODE: &str = "/dev/binderfs/hwbinder";
 
+/// Where Android's init mounts the binder driver's own filesystem, and the
+/// devices the kernel makes in it, each of which init links at /dev under
+/// its name and opens to every program.
+const BINDERFS: &str = "/dev/binderfs";
+const BINDER_DEVICES: [&str; 3] = ["binder", "hwbinder", "vndbinder"];
+
+/// Have the binder driver's devices where the phone's programs look for
+/// them, as Android's init has them: its filesystem mounted at
+/// /dev/binderfs, each device linked at /dev under its name and open to
+/// every program. A recovery made on a phone that shipped with Android 11,
+/// the Galaxy S20 FE's, mounts none of it, and its kernel has the devices
+/// only there. A link that points nowhere, as one left by an earlier try,
+/// is made again; a device already at /dev, of a kernel that has the older
+/// driver, is left as it is.
+pub fn binder_devices() -> Result<()> {
+    let at = Path::new(BINDERFS);
+    if !skyward_block::mount::is_mount_point(at)? {
+        fs::create_dir_all(at).with_context(|| format!("make {BINDERFS}"))?;
+        skyward_block::mount::mount(Path::new("binder"), at, "binder", &["stats=global".to_string()])?;
+        skyward_sys::kmsg(&format!("the binder driver's filesystem is mounted on {BINDERFS}"))?;
+    }
+    for name in BINDER_DEVICES {
+        let node = at.join(name);
+        let link = Path::new("/dev").join(name);
+        match fs::symlink_metadata(&link) {
+            Ok(m) if !m.file_type().is_symlink() => continue,
+            Ok(_) if link.exists() => {}
+            Ok(_) => fs::remove_file(&link).with_context(|| format!("take away {}, which points nowhere", link.display()))?,
+            Err(_) => {}
+        }
+        if fs::symlink_metadata(&link).is_err() {
+            std::os::unix::fs::symlink(&node, &link).with_context(|| format!("point {} at {}", link.display(), node.display()))?;
+        }
+        if node.exists() {
+            fs::set_permissions(&node, std::os::unix::fs::PermissionsExt::from_mode(0o666)).with_context(|| format!("open {} to every program", node.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// The directory for those services is itself one of them, and it turns
 /// itself off when the running system does not describe it.
 const HARDWARE_DIRECTORY: &str = "android.hidl.manager@1.2::IServiceManager/default";
@@ -107,6 +147,10 @@ pub fn prepare_hardware_directory(wanted: &[String]) -> Result<()> {
     }
     std::os::unix::fs::symlink(&from, loader).with_context(|| format!("point {} at {}", loader.display(), from.display()))?;
     let driver = Path::new(HARDWARE_DRIVER);
+    // A link that points nowhere is no driver, and is made again.
+    if !driver.exists() && fs::symlink_metadata(driver).is_ok() {
+        fs::remove_file(driver).with_context(|| format!("take away {HARDWARE_DRIVER}, which points nowhere"))?;
+    }
     if !driver.exists() {
         std::os::unix::fs::symlink(HARDWARE_DRIVER_NODE, driver)
             .with_context(|| format!("point {HARDWARE_DRIVER} at {HARDWARE_DRIVER_NODE}"))?;

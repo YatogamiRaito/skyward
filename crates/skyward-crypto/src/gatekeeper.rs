@@ -158,12 +158,22 @@ impl<'a> Gatekeeper<'a> {
     pub fn open(binder: &'a skyward_binder::driver::Binder, hardware: &'a skyward_binder::driver::Binder) -> Result<Gatekeeper<'a>> {
         use skyward_binder::{hidl, service};
         let not_running = |name: &str| format!("{name} is not running; the phone's credential service has to be started first");
-        if service::declared(binder, SERVICE)? {
-            let device = service::find(binder, SERVICE)?.with_context(|| not_running(SERVICE))?;
-            return Ok(Gatekeeper::Newer(device));
+        // A recovery with no service directory of the newer kind cannot be
+        // asked; the older kind is what is looked for then, and where it is
+        // not running either, why the directory could not be asked is said.
+        let asked = match service::declared(binder, SERVICE) {
+            Ok(true) => {
+                let device = service::find(binder, SERVICE)?.with_context(|| not_running(SERVICE))?;
+                return Ok(Gatekeeper::Newer(device));
+            }
+            Ok(false) => None,
+            Err(e) => Some(e),
+        };
+        match (hidl::find(hardware, HARDWARE_SERVICE, INSTANCE)?, asked) {
+            (Some(device), _) => Ok(Gatekeeper::Older(device)),
+            (None, Some(e)) => Err(e.context(not_running(HARDWARE_SERVICE))),
+            (None, None) => anyhow::bail!(not_running(HARDWARE_SERVICE)),
         }
-        let device = hidl::find(hardware, HARDWARE_SERVICE, INSTANCE)?.with_context(|| not_running(HARDWARE_SERVICE))?;
-        Ok(Gatekeeper::Older(device))
     }
 
     /// What the service says it serves. This changes nothing and takes no

@@ -136,9 +136,25 @@ impl<'a> KeyMint<'a> {
     /// Reach the running key service, or say that none is: KeyMint where
     /// the phone describes it, and otherwise Keymaster 4.0 through the
     /// directory of hardware services, `hardware`, where the phone has one.
+    ///
+    /// A recovery with no service directory of the newer kind, as the one
+    /// made on a phone that shipped with Android 11 has none, cannot be
+    /// asked; Keymaster 4.0 is then what is looked for, and where it is not
+    /// running either, why the directory could not be asked is said.
     pub fn open(binder: &'a Binder, hardware: Option<&'a Binder>) -> Result<KeyMint<'a>> {
-        if service::declared(binder, SERVICE)? {
-            return Ok(KeyMint { device: Device::Current(Current::open(binder)?) });
+        let asked = match service::declared(binder, SERVICE) {
+            Ok(true) => return Ok(KeyMint { device: Device::Current(Current::open(binder)?) }),
+            Ok(false) => None,
+            Err(e) => Some(e),
+        };
+        if asked.is_some()
+            && let Some(hardware) = hardware
+            && let Some(older) = Keymaster4::open(hardware)?
+        {
+            return Ok(KeyMint { device: Device::Older(older) });
+        }
+        if let Some(e) = asked {
+            return Err(e);
         }
         let hardware = hardware.with_context(|| format!("the phone describes no {SERVICE}, and has no directory of hardware services"))?;
         let older = Keymaster4::open(hardware)?.with_context(|| {
