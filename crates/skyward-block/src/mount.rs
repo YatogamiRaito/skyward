@@ -35,11 +35,12 @@ const FLAGS: [(&str, u64); 18] = [
 /// read-only, and on f2fs without the replay of what was synced since the
 /// last checkpoint, which needs writing, and without which the kernel
 /// would refuse a device it holds read-only where the system did not stop
-/// cleanly.
+/// cleanly; and without discards, whose thread f2fs then never starts: a
+/// kernel that has the block layer of Linux 5.12 lets a filesystem's own
+/// requests through to a device marked read-only with only a warning.
 pub fn read_only_without_replay(options: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = options.iter().filter(|o| !matches!(o.as_str(), "rw" | "ro" | "norecovery")).cloned().collect();
-    out.push("ro".into());
-    out.push("norecovery".into());
+    let mut out: Vec<String> = options.iter().filter(|o| !matches!(o.as_str(), "rw" | "ro" | "norecovery" | "discard" | "nodiscard")).cloned().collect();
+    out.extend(["ro", "norecovery", "nodiscard"].map(String::from));
     out
 }
 
@@ -659,13 +660,16 @@ mod tests {
             .map(str::to_string)
             .collect();
         let ro = read_only_without_replay(&phone);
-        assert_eq!(&ro[..phone.len()], &phone[..]);
-        assert_eq!(&ro[phone.len()..], &["ro".to_string(), "norecovery".to_string()]);
+        let kept: Vec<String> = phone.iter().filter(|o| *o != "discard").cloned().collect();
+        assert_eq!(&ro[..kept.len()], &kept[..], "all the phone says but discard, in its order");
+        assert_eq!(&ro[kept.len()..], &["ro".to_string(), "norecovery".to_string(), "nodiscard".to_string()]);
         let (flags, own) = split_options(&ro);
         assert_eq!(flags & 1, 1, "read-only is the kernel's flag");
-        assert!(own.split(',').any(|w| w == "norecovery") && own.contains("inlinecrypt"));
-        let writable: Vec<String> = vec!["rw".into(), "ro".into(), "norecovery".into(), "noatime".into()];
-        assert_eq!(read_only_without_replay(&writable), vec!["noatime".to_string(), "ro".into(), "norecovery".into()], "said once each, never writable");
+        let words: Vec<&str> = own.split(',').collect();
+        assert!(words.contains(&"norecovery") && words.contains(&"nodiscard") && words.contains(&"inlinecrypt"));
+        assert!(!words.contains(&"discard"));
+        let writable: Vec<String> = vec!["rw".into(), "ro".into(), "norecovery".into(), "noatime".into(), "nodiscard".into()];
+        assert_eq!(read_only_without_replay(&writable), vec!["noatime".to_string(), "ro".into(), "norecovery".into(), "nodiscard".into()], "said once each, never writable");
     }
 
     #[test]

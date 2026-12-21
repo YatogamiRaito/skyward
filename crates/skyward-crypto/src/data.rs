@@ -191,10 +191,42 @@ impl Reached {
     /// partition itself stays as it is.
     pub fn close(self) -> Result<()> {
         match self.mapped {
-            true => dm::remove(MAPPED),
+            true => remove_mapped(),
             false => Ok(()),
         }
     }
+}
+
+/// The partition under a read-only open, marked read-only for as long as
+/// the open lasts; none while nothing is open so.
+static HELD: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Remove the decrypted device, then take the read-only mark off the
+/// partition under it where a read-only open put it there.
+fn remove_mapped() -> Result<()> {
+    dm::remove(MAPPED)?;
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(partition) = held.take() {
+        skyward_block::set_read_only(&partition, false)?;
+    }
+    Ok(())
+}
+
+/// Mark `partition` read-only for as long as the read-only open over it
+/// lasts, so that nothing in the recovery writes it by its own name either,
+/// and check that the kernel holds both it and `mapped` so.
+fn hold(partition: &Path, mapped: &Path) -> Result<()> {
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    // One the recovery left read-only before is let go of below, as any.
+    let was = skyward_block::read_only(partition)?;
+    skyward_block::set_read_only(partition, true)?;
+    if !was {
+        *held = Some(partition.to_path_buf());
+    }
+    for device in [mapped, partition] {
+        anyhow::ensure!(skyward_block::read_only(device)?, "the kernel holds {} writable though it was marked read-only", device.display());
+    }
+    Ok(())
 }
 
 /// Reach the device the data partition's filesystem is read and written
@@ -213,20 +245,15 @@ fn reach(keys: Option<&KeyMint>, entries: &[Entry], access: Access) -> Result<Re
     let sectors = skyward_block::size_bytes(&device)? / 512;
     let mapped = dm::create(MAPPED, &[target(&device, sectors, &key, &encryption)], access == Access::ReadOnly)?;
     let reached = Reached { device: mapped, mapped: true };
-    // The kernel is asked once more, before anything reads the device,
-    // whether it holds it read-only as it was told to.
-    if access == Access::ReadOnly {
-        let held = skyward_block::read_only(&reached.device);
-        if !matches!(held, Ok(true)) {
-            let why = match held {
-                Ok(_) => format!("the kernel holds {} writable though it was mapped read-only", reached.device.display()),
-                Err(e) => format!("{e:#}"),
-            };
-            return Err(match reached.close() {
-                Ok(()) => anyhow::anyhow!("{why}"),
-                Err(r) => anyhow::anyhow!("{why}; removing {MAPPED} afterwards failed too: {r:#}"),
-            });
-        }
+    // The partition under it is marked read-only as well, and the kernel
+    // is asked, before anything reads the device, whether it holds both so.
+    if access == Access::ReadOnly
+        && let Err(why) = hold(Path::new(&device), &reached.device)
+    {
+        return Err(match reached.close() {
+            Ok(()) => why,
+            Err(r) => why.context(format!("and removing {MAPPED} afterwards failed too: {r:#}")),
+        });
     }
     Ok(reached)
 }
@@ -258,7 +285,7 @@ pub fn close() -> Result<()> {
         }
     }
     if dm::status(MAPPED)?.is_some() {
-        dm::remove(MAPPED)?;
+        remove_mapped()?;
     }
     Ok(())
 }
