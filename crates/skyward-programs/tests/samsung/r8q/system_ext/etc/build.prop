@@ -1,0 +1,29 @@
+####################################
+# from generate-common-build-props
+# These properties identify this partition image.
+####################################
+ro.product.system_ext.brand=samsung
+ro.product.system_ext.device=qssi_64
+ro.product.system_ext.manufacturer=samsung
+ro.product.system_ext.model=SM-S928B
+ro.product.system_ext.name=e3qxxx
+ro.system_ext.build.date=Tue Nov 10 10:37:47 KST 2026
+ro.system_ext.build.date.utc=1794274667
+ro.system_ext.build.fingerprint=samsung/e3qxxx/qssi_64:17/CP2A.260605.016/S928BXXS6EZK1:user/release-keys
+ro.system_ext.build.id=CP2A.260605.016
+ro.system_ext.build.uuid=nys5ytHr4JYKT0S8_VRlCDBhWnZc6DsIvVKLH4JRXRo
+ro.system_ext.build.tags=release-keys
+ro.system_ext.build.type=user
+ro.system_ext.build.version.incremental=S928BXXS6EZK1
+ro.system_ext.build.version.release=17
+ro.system_ext.build.version.release_or_codename=17
+ro.system_ext.build.version.sdk=37
+ro.system_ext.build.version.sdk_full=37.0
+####################################
+# from variable PRODUCT_SYSTEM_EXT_PROPERTIES
+####################################
+ro.config.isolated_compilation_enabled=true
+ro.audio.ihaladaptervendorextension_enabled=true
+persist.vendor.dpm.feature=11
+# end of file
+

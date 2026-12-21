@@ -35,13 +35,47 @@ pub struct Found {
 /// against are opened, on a phone that carries them as a bundle of their
 /// own: each of its programs is given the folder among its own.
 pub fn found(slot: skyward_vab::Slot, libraries: Option<&Path>) -> Result<Found> {
-    let mut phone = read(slot, libraries)?;
+    found_by(|| read(slot, libraries))
+}
+
+/// What the partitions of the installed system say on a phone without A/B
+/// slots, which has them mounted by their own names; as [`found`].
+pub fn found_without_slots(libraries: Option<&Path>) -> Result<Found> {
+    found_by(|| read_without_slots(libraries))
+}
+
+fn found_by(read: impl Fn() -> Result<Phone>) -> Result<Found> {
+    let mut phone = read()?;
     let unnamed = naming::steps(&phone)?;
     if !unnamed.is_empty() {
         name(&unnamed)?;
-        phone = read(slot, libraries)?;
+        phone = read()?;
     }
     Ok(Found { described: phone.told_of(), steps: secure::steps(&phone) })
+}
+
+/// The phone as the partitions of its installed system describe it on a
+/// phone without A/B slots: each where it is mounted by its own name, or,
+/// for one the phone keeps inside another rather than in super of its own,
+/// as the Galaxy S20 FE keeps system_ext inside system, where that one
+/// holds it. `libraries` is as [`found`] takes it.
+fn read_without_slots(libraries: Option<&Path>) -> Result<Phone> {
+    let properties = skyward_info::installed_props_without_slots()?;
+    let system = skyward_vab::mount_point("system");
+    let mut partitions = Vec::new();
+    for name in PARTITIONS {
+        let own = skyward_vab::mount_point(name);
+        let at = if skyward_block::mount::is_mount_point(&own)? {
+            own
+        } else {
+            [system.join("system").join(name), Path::new("/vendor").join(name)]
+                .into_iter()
+                .find(|inside| inside.is_dir())
+                .with_context(|| format!("{name} is neither mounted nor held inside the installed system's partitions"))?
+        };
+        partitions.push(Partition::mounted(name, &at));
+    }
+    Phone::read(partitions, properties, libraries)
 }
 
 /// The phone as the partitions of the slot's installed system describe it,

@@ -1,0 +1,26 @@
+# Raito repair: a model-change reset before the audio HAL starts (class hal starts at "boot") and a report for
+# the Raito Kernel app. The script is labelled vendor_qti_init_shell_exec, so init runs it in Qualcomm's
+# init-script domain. It runs as system with the cache and audio groups: /cache/recovery is system:cache 0770
+# and the ACDB delta directory media:audio 0770. The :-unknown defaults matter: init does not start a service
+# whose arguments name a property that is not set.
+service vendor.raito_repair /vendor/bin/init.raito.repair.sh ${ro.boot.em.model:-unknown} ${ro.boot.bootreason:-unknown} early
+    user system
+    group system cache audio
+    oneshot
+    disabled
+    timeout_period 15
+
+# After boot the clock is right (it is not at post-fs-data): date this boot and rewrite the report.
+service vendor.raito_repair_late /vendor/bin/init.raito.repair.sh ${ro.boot.em.model:-unknown} ${ro.boot.bootreason:-unknown} late
+    user system
+    group system cache audio
+    oneshot
+    disabled
+    timeout_period 15
+
+on post-fs-data
+    mkdir /data/vendor/raito 0700 system system
+    exec_start vendor.raito_repair
+
+on property:sys.boot_completed=1
+    start vendor.raito_repair_late

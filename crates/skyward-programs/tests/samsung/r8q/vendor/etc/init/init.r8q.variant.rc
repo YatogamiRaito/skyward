@@ -1,0 +1,33 @@
+# S20 FE 5G (SM-G781B). This ROM ships the SM-G780G vendor; on a SM-G781B bind its own audio
+# calibration, camera tuning and IPA firmware (signed for that model) over the G780G files.
+on early-init && property:ro.boot.em.model=SM-G781B
+    mount none /vendor/variant/SM-G781B/acdb/Bluetooth_cal.acdb /vendor/etc/audconf/OPEN/Bluetooth_cal.acdb bind
+    mount none /vendor/variant/SM-G781B/acdb/General_cal.acdb /vendor/etc/audconf/OPEN/General_cal.acdb bind
+    mount none /vendor/variant/SM-G781B/acdb/Global_cal.acdb /vendor/etc/audconf/OPEN/Global_cal.acdb bind
+    mount none /vendor/variant/SM-G781B/acdb/Handset_cal.acdb /vendor/etc/audconf/OPEN/Handset_cal.acdb bind
+    mount none /vendor/variant/SM-G781B/acdb/Hdmi_cal.acdb /vendor/etc/audconf/OPEN/Hdmi_cal.acdb bind
+    mount none /vendor/variant/SM-G781B/acdb/Headset_cal.acdb /vendor/etc/audconf/OPEN/Headset_cal.acdb bind
+    mount none /vendor/variant/SM-G781B/acdb/Speaker_cal.acdb /vendor/etc/audconf/OPEN/Speaker_cal.acdb bind
+    mount none /vendor/variant/SM-G781B/acdb/workspaceFile.qwsp /vendor/etc/audconf/OPEN/workspaceFile.qwsp bind
+    mount none /vendor/variant/SM-G781B/camera/com.qti.tuned.default.bin /vendor/lib/camera/com.qti.tuned.default.bin bind
+    mount none /vendor/variant/SM-G781B/camera/com.qti.tuned.default.bin /vendor/lib64/camera/com.qti.tuned.default.bin bind
+    mount none /vendor/variant/SM-G781B/camera/com.samsung.tuned.hynix_hi847.bin /vendor/lib/camera/com.samsung.tuned.hynix_hi847.bin bind
+    mount none /vendor/variant/SM-G781B/camera/com.samsung.tuned.hynix_hi847.bin /vendor/lib64/camera/com.samsung.tuned.hynix_hi847.bin bind
+    mount none /vendor/variant/SM-G781B/camera/com.samsung.tuned.lsi_s5k3l6.bin /vendor/lib/camera/com.samsung.tuned.lsi_s5k3l6.bin bind
+    mount none /vendor/variant/SM-G781B/camera/com.samsung.tuned.lsi_s5k3l6.bin /vendor/lib64/camera/com.samsung.tuned.lsi_s5k3l6.bin bind
+    mount none /vendor/variant/SM-G781B/camera/com.samsung.tuned.sony_imx555.bin /vendor/lib/camera/com.samsung.tuned.sony_imx555.bin bind
+    mount none /vendor/variant/SM-G781B/camera/com.samsung.tuned.sony_imx555.bin /vendor/lib64/camera/com.samsung.tuned.sony_imx555.bin bind
+    mount none /vendor/variant/SM-G781B/camera/com.samsung.tuned.sony_imx616.bin /vendor/lib/camera/com.samsung.tuned.sony_imx616.bin bind
+    mount none /vendor/variant/SM-G781B/camera/com.samsung.tuned.sony_imx616.bin /vendor/lib64/camera/com.samsung.tuned.sony_imx616.bin bind
+    mount none /vendor/variant/SM-G781B/firmware/ipa_fws.b00 /vendor/firmware/ipa_fws.b00 bind
+    mount none /vendor/variant/SM-G781B/firmware/ipa_fws.b01 /vendor/firmware/ipa_fws.b01 bind
+    mount none /vendor/variant/SM-G781B/firmware/ipa_fws.b02 /vendor/firmware/ipa_fws.b02 bind
+    mount none /vendor/variant/SM-G781B/firmware/ipa_fws.b03 /vendor/firmware/ipa_fws.b03 bind
+    mount none /vendor/variant/SM-G781B/firmware/ipa_fws.b04 /vendor/firmware/ipa_fws.b04 bind
+    mount none /vendor/variant/SM-G781B/firmware/ipa_fws.elf /vendor/firmware/ipa_fws.elf bind
+    mount none /vendor/variant/SM-G781B/firmware/ipa_fws.mdt /vendor/firmware/ipa_fws.mdt bind
+    mount none /vendor/variant/SM-G781B/firmware/ipa_uc.b00 /vendor/firmware/ipa_uc.b00 bind
+    mount none /vendor/variant/SM-G781B/firmware/ipa_uc.b01 /vendor/firmware/ipa_uc.b01 bind
+    mount none /vendor/variant/SM-G781B/firmware/ipa_uc.b02 /vendor/firmware/ipa_uc.b02 bind
+    mount none /vendor/variant/SM-G781B/firmware/ipa_uc.elf /vendor/firmware/ipa_uc.elf bind
+    mount none /vendor/variant/SM-G781B/firmware/ipa_uc.mdt /vendor/firmware/ipa_uc.mdt bind

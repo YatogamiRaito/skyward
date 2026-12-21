@@ -1379,9 +1379,13 @@ fn set_slot(slot: skyward_vab::Slot) -> Result<skyward_vab::BootSlots, String> {
 fn detach(services: Vec<Service>) -> Detach {
     Box::new(move || {
         // A phone without A/B slots has its partitions in super mounted
-        // and nothing running from them: they are unmounted and left
-        // mapped, for the script.
-        let Some(slot) = skyward_vab::current_slot()? else { return skyward_vab::release_single() };
+        // and nothing running from them but the programs of its keys where
+        // the data partition was opened, which end first: they are
+        // unmounted and left mapped, for the script.
+        let Some(slot) = skyward_vab::current_slot()? else {
+            crate::ondemand::retire()?;
+            return skyward_vab::release_single();
+        };
         let mounted = skyward_vab::mounted_partitions(slot)?;
         let busy = services::pin(&services, &mounted)?;
         skyward_vab::release_partitions(slot, &busy)

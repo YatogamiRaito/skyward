@@ -5,5 +5,6 @@
 mod image;
 mod ramdisk;
 
-pub use image::BootImage;
+pub use abootimg_oxide::OsVersionPatch;
+pub use image::{os_version_patch_of, BootImage};
 pub use ramdisk::{lz4_legacy, Compression, Entry, Ramdisk};

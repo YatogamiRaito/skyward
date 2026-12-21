@@ -24,6 +24,13 @@ pub struct BootImage {
     pub dtb: Vec<u8>,
 }
 
+/// The OS version and security patch level the header at the start of
+/// `bytes` gives, of whatever image follows it: a partition's first page is
+/// enough.
+pub fn os_version_patch_of(bytes: &[u8]) -> Result<OsVersionPatch> {
+    Ok(Header::parse(&mut Cursor::new(bytes)).context("header")?.osversionpatch())
+}
+
 fn section(bytes: &[u8], at: usize, len: u32, what: &str) -> Result<Vec<u8>> {
     let end = at.checked_add(len as usize).ok_or_else(|| anyhow!("{what} runs past the end of the image"))?;
     bytes.get(at..end).map(<[u8]>::to_vec).ok_or_else(|| anyhow!("{what} runs past the end of the image"))
@@ -131,6 +138,16 @@ impl BootImage {
     /// The header's OS version and security patch level.
     pub fn os_version_patch(&self) -> OsVersionPatch {
         self.header.osversionpatch()
+    }
+
+    /// Give the header the OS version and security patch level `to`, which
+    /// the bootloader hands the secure world as the version of what it
+    /// starts.
+    pub fn set_os_version_patch(&mut self, to: OsVersionPatch) {
+        match &mut self.header {
+            Header::V0(header) => header.osversionpatch = to,
+            Header::V3(header) => header.osversionpatch = to,
+        }
     }
 
     /// The image with sizes taken from its parts. A version 4 header keeps its
@@ -311,6 +328,22 @@ mod tests {
         assert!(img.second.is_empty());
         assert_eq!(img.os_version_patch(), OsVersionPatch((11 << 25) | (25 << 4 | 10)));
         assert_eq!(img.to_bytes().unwrap(), bytes[..end], "everything but what follows the image, unchanged");
+    }
+
+    #[test]
+    fn the_version_is_read_from_the_header_alone_and_given_another() {
+        let (kernel, ramdisk) = (filled(10_000, 1), filled(5_000, 2));
+        let (bytes, _) = legacy_image(2, 4096, [&kernel, &ramdisk, &[], &[], &[]], &[]);
+        assert_eq!(os_version_patch_of(&bytes[..4096]).unwrap(), OsVersionPatch((11 << 25) | (25 << 4 | 10)), "the first page is enough");
+        let mut img = BootImage::parse(&bytes).unwrap();
+        // Android 16.0.0, September 2026: what the Galaxy S20 FE's boot says.
+        let android_16 = OsVersionPatch((16 << 25) | (26 << 4 | 9));
+        img.set_os_version_patch(android_16);
+        let written = img.to_bytes().unwrap();
+        assert_eq!(os_version_patch_of(&written).unwrap(), android_16);
+        let again = BootImage::parse(&written).unwrap();
+        assert_eq!((again.kernel, again.ramdisk), (kernel, ramdisk), "nothing else changes");
+        assert!(os_version_patch_of(b"not an image at all, nowhere near a page of it").is_err());
     }
 
     #[test]

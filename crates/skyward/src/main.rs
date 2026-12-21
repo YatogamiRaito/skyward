@@ -27,6 +27,8 @@ mod laststart;
 #[cfg(target_os = "android")]
 mod merge;
 #[cfg(target_os = "android")]
+mod ondemand;
+#[cfg(target_os = "android")]
 mod partwork;
 #[cfg(target_os = "android")]
 mod pty;
@@ -358,6 +360,16 @@ fn main() -> Result<()> {
         Cmd::Umount => skyward_vab::unmount_partitions(booted_slot()?),
         #[cfg(target_os = "android")]
         Cmd::Services { config } => {
+            // A phone without A/B slots has them started as the recovery
+            // starts them when the data partition is to be opened, its
+            // versions checked first.
+            if skyward_vab::current_slot()?.is_none() {
+                ondemand::offer(&DeviceConfig::load(&config)?);
+                ondemand::keys_up()?;
+                loop {
+                    std::thread::park();
+                }
+            }
             let slot = booted_slot()?;
             let props = skyward_info::installed_props(slot)?;
             let cfg = DeviceConfig::load(&config)?;
@@ -371,7 +383,12 @@ fn main() -> Result<()> {
         }
         #[cfg(target_os = "android")]
         Cmd::Keys => {
-            for line in keys::describe(&keys::found(booted_slot()?, secure::libraries()?.as_deref())?.steps?) {
+            let libraries = secure::libraries()?;
+            let found = match skyward_vab::current_slot()? {
+                Some(slot) => keys::found(slot, libraries.as_deref())?,
+                None => keys::found_without_slots(libraries.as_deref())?,
+            };
+            for line in keys::describe(&found.steps?) {
                 println!("{line}");
             }
             Ok(())
@@ -606,10 +623,15 @@ fn load_modules(cfg: &DeviceConfig, names: &[String]) -> Result<Vec<PathBuf>> {
 /// be made out, the phone's devices are up before that is said.
 #[cfg(target_os = "android")]
 fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Found>) -> Result<()> {
+    bring_up_with(cfg, &skyward_info::installed_props(slot)?, found)
+}
+
+/// [`bring_up`], with the installed system's build properties `props`.
+#[cfg(target_os = "android")]
+fn bring_up_with(cfg: &DeviceConfig, props: &std::collections::HashMap<String, String>, found: Result<keys::Found>) -> Result<()> {
     let nodes = skyward_sys::ueventd::apply()?;
     skyward_sys::kmsg(&format!("{nodes} device nodes given the owner their phone describes"))?;
-    let props = skyward_info::installed_props(slot)?;
-    adopt_installed_version(&props)?;
+    adopt_installed_version(props)?;
     // Without logd the phone's own programs still run, and only what they
     // log is lost, so why it did not start goes to the kernel log.
     if let Some(logd) = &cfg.logd
@@ -617,7 +639,7 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
     {
         skyward_sys::kmsg(&format!("logd not started: {e:#}"))?;
     }
-    let services: Vec<Started> = cfg.services.iter().filter(|s| s.runs_on(&props)).cloned().map(Started::from).collect();
+    let services: Vec<Started> = cfg.services.iter().filter(|s| s.runs_on(props)).cloned().map(Started::from).collect();
     // The drivers ask for their firmware by name, and the kernel looks only
     // in folders of its own unless told to pass on what it does not find
     // there to ueventd, which looks in the recovery's firmware folders.
@@ -958,6 +980,7 @@ fn recovery() -> Result<()> {
             // stopped writing, is only logged: the pages come up all the
             // same, telling of the unfinished install, and can install again.
             if !cfg.device.ab {
+                ondemand::offer(&cfg);
                 match skyward_vab::mount_single() {
                     Ok(mounts) => {
                         for d in &mounts.damaged {

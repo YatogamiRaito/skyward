@@ -98,6 +98,15 @@ enum Cmd {
         /// devices/r8q.recovery.fstab.
         #[arg(long)]
         recovery_fstab: Option<PathBuf>,
+        /// An image whose header's OS version and security patch level the
+        /// recovery's header takes, in place of the stock recovery's: the
+        /// phone's own boot image. The bootloader hands the secure world
+        /// the version of the image it starts, and a key service that is
+        /// handed another than the system's refuses its keys or asks to
+        /// have them upgraded, which a recovery that only reads them never
+        /// does.
+        #[arg(long)]
+        os_version_of: Option<PathBuf>,
         /// Start the recovery in read-only mode: every partition but misc
         /// held, and nothing that writes started, to bring a port up.
         #[arg(long)]
@@ -159,10 +168,15 @@ fn main() -> Result<()> {
             img.kernel = BootImage::read(&kernel)?.kernel;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, binary, system_init, config, supplicant, font, font_license, mono, mono_license, kernel, dtb, recovery_dtbo, recovery_fstab, read_only, out } => {
+        Cmd::Recovery { stock, binary, system_init, config, supplicant, font, font_license, mono, mono_license, kernel, dtb, recovery_dtbo, recovery_fstab, os_version_of, read_only, out } => {
             let size = partition_size(&stock)?;
             let mut img = BootImage::read(&stock)?;
             let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
+            if let Some(path) = &os_version_of {
+                let version = skyward_bootimg::os_version_patch_of(&read(path)?).with_context(|| format!("read the header of {}", path.display()))?;
+                println!("the header takes {version:?} from {} in place of the stock recovery's {:?}", path.display(), img.os_version_patch());
+                img.set_os_version_patch(version);
+            }
             if let Some(path) = &kernel {
                 img.kernel = read(path)?;
             }

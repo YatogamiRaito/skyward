@@ -453,3 +453,52 @@ fn every_phone_s_init_names_the_build_its_vendor_partition_describes_after_its_c
         }
     }
 }
+
+/// The Galaxy S20 FE, a phone that shipped before KeyMint: its keys are
+/// served by Samsung's Keymaster 4.0 in the secure world, which waits for
+/// Qualcomm's in the secure processor, both registering with the directory
+/// of hardware services; its credential service is Qualcomm's Gatekeeper
+/// 1.0; it has no A/B slots and so no boot control. Its files were taken
+/// from the phone itself (vendor G780GXXSHEYJ1, a One UI 9 system whose
+/// system_ext carries the directory of hardware services).
+#[test]
+fn the_galaxy_s20_fe_s_keymaster_comes_up_behind_the_directory_of_hardware_services() {
+    let properties = [("ro.boot.hardware", "qcom"), ("ro.hardware", "qcom")];
+    let at = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/samsung/r8q");
+    let partitions = PARTITIONS.iter().map(|name| Partition { name: name.to_string(), mounted: mounted(name).into(), at: at.join(name) }).collect();
+    let properties: HashMap<String, String> = properties.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+    let steps = secure::steps(&Phone::read(partitions, properties, None).unwrap()).unwrap_or_else(|e| panic!("{e:#}"));
+    assert_eq!(
+        names(&steps),
+        [
+            "qseecomd",
+            "ssgtzd",
+            "hwservicemanager",
+            "android.hardware.keymaster@4.0-strongbox-service-qti",
+            "android.hardware.keymaster@4.0-service",
+            "android.hardware.gatekeeper@1.0-service-qti",
+        ],
+        "Samsung's Gatekeeper, which says it registers mdfpp, is not the credential service; nothing is started for a boot control"
+    );
+    let found = secure::programs(&steps);
+    let at = |path: &str| found.iter().find(|s| s.service.path == path).unwrap_or_else(|| panic!("{path} is started"));
+    let listeners = Service { groups: strings(&["root"]), ..program("/vendor/bin/qseecomd", &ON_VENDOR, "root", &[]) };
+    assert_eq!(at("/vendor/bin/qseecomd").service, listeners, "started and not waited for: it sets no property");
+    let directory = &at("/mnt/system_ext/bin/hwservicemanager").service;
+    assert_eq!(directory.ready_property.as_deref(), Some("hwservicemanager.ready"));
+    let strongbox = Service {
+        ready_hardware_service: Some("android.hardware.keymaster@4.0::IKeymasterDevice/strongbox".into()),
+        ..program("/vendor/bin/hw/android.hardware.keymaster@4.0-strongbox-service-qti", &ON_VENDOR, "system", &["system", "drmrpc"])
+    };
+    assert_eq!(at("/vendor/bin/hw/android.hardware.keymaster@4.0-strongbox-service-qti").service, strongbox);
+    let keys = Service {
+        ready_hardware_service: Some("android.hardware.keymaster@4.0::IKeymasterDevice/default".into()),
+        ..program("/vendor/bin/hw/android.hardware.keymaster@4.0-service", &ON_VENDOR, "system", &["system", "drmrpc"])
+    };
+    assert_eq!(at("/vendor/bin/hw/android.hardware.keymaster@4.0-service").service, keys);
+    let credentials = Service {
+        ready_hardware_service: Some("android.hardware.gatekeeper@1.0::IGatekeeper/default".into()),
+        ..program("/vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti", &ON_VENDOR, "system", &["system", "5678"])
+    };
+    assert_eq!(at("/vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti").service, credentials);
+}

@@ -142,6 +142,9 @@ pub fn with_data_keys<T>(work: impl FnOnce(Option<&KeyMint>) -> Result<T>) -> Re
         if !data::keyed()? {
             return work(None);
         }
+        // A phone that starts the programs of its keys only on demand
+        // starts them now.
+        crate::ondemand::keys_up()?;
         let binder = Binder::open()?;
         // A phone that shipped before KeyMint serves its keys through the
         // directory of hardware services; one with none still has KeyMint.

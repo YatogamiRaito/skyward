@@ -15,6 +15,13 @@ use std::path::Path;
 const KEYS: &str = "android.hardware.security.keymint.IKeyMintDevice/default";
 const KEY_PACKAGES: [&str; 3] = ["android.hardware.security.keymint", "android.hardware.security.secureclock", "android.hardware.security.sharedsecret"];
 
+/// The key service of the older kind, Keymaster, by its package and its
+/// interface, which phones that shipped before KeyMint serve; and the
+/// instance of it in a secure processor beside the secure world, which
+/// Samsung's own waits for as it starts.
+const OLDER_KEYS: (&str, &str) = ("android.hardware.keymaster", "IKeymasterDevice");
+const STRONGBOX: &str = "strongbox";
+
 /// The credential service and the boot control, each by its package and
 /// its interface; a phone has either as a service of the newer kind or of
 /// the older.
@@ -166,12 +173,26 @@ enum Ready {
 /// phone with a weaver, load the driver its secure element takes, start
 /// what the weaver reaches its secure element through, serving Android's
 /// secure element service where that is what it goes through, and the
-/// weaver; and start the boot control.
+/// weaver; and start the boot control, where the phone has one.
+///
+/// A phone that describes no KeyMint and serves Keymaster has the
+/// directory for hardware services started first, then Keymaster's
+/// instance in the secure processor where it describes one, then the one
+/// in the secure world, which is the key service.
 pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
     let mut out = Vec::new();
     let start = |out: &mut Vec<Step>, started: Started| out.push(Step::Start(Box::new(started)));
+    let newer = described(phone, Kind::Aidl, KEYS).is_some();
     if let Some(listeners) = named(phone, LISTENERS)? {
-        start(&mut out, started(phone, listeners, Ready::Property(LISTENERS_READY), Vec::new()));
+        // The listeners of a phone whose keys Keymaster serves are of an
+        // older build that sets no property once they are registered (the
+        // Galaxy S20 FE's sets none, measured), and its init waits for
+        // none: they are started and not waited for.
+        let ready = match newer {
+            true => Ready::Property(LISTENERS_READY),
+            false => Ready::Nothing,
+        };
+        start(&mut out, started(phone, listeners, ready, Vec::new()));
     }
     for opener in OPENERS {
         if let Some(program) = named(phone, opener)? {
@@ -179,14 +200,20 @@ pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
         }
     }
 
-    ensure!(described(phone, Kind::Aidl, KEYS).is_some(), "the phone describes no {KEYS}");
-    let keys = behind(phone, "the key service", KEYS, |file| file.contains("keymint") && !file.contains("strongbox"))?;
-    let with_keys = |d: &Described| d.instance == INSTANCE && KEY_PACKAGES.contains(&d.package.as_str());
-    start(&mut out, started(phone, keys, Ready::Service(KEYS.into()), besides(phone, keys, KEYS, with_keys)));
-
+    let older = match newer {
+        true => None,
+        false => Some(offered(phone, OLDER_KEYS).filter(|(_, kind)| *kind == Kind::Hidl).with_context(|| format!("the phone describes neither {KEYS} nor a Keymaster"))?.0),
+    };
     let (credentials, credentials_kind) = offered(phone, CREDENTIALS).context("the phone describes no credential service")?;
-    let (boot, boot_kind) = offered(phone, BOOT).context("the phone describes no boot control")?;
-    if credentials_kind == Kind::Hidl || boot_kind == Kind::Hidl {
+    let boot = offered(phone, BOOT);
+    let alone = |_: &Described| false;
+
+    if newer {
+        let keys = behind(phone, "the key service", KEYS, |file| file.contains("keymint") && !file.contains("strongbox"))?;
+        let with_keys = |d: &Described| d.instance == INSTANCE && KEY_PACKAGES.contains(&d.package.as_str());
+        start(&mut out, started(phone, keys, Ready::Service(KEYS.into()), besides(phone, keys, KEYS, with_keys)));
+    }
+    if older.is_some() || credentials_kind == Kind::Hidl || boot.as_ref().is_some_and(|(_, kind)| *kind == Kind::Hidl) {
         let directory = phone
             .programs
             .iter()
@@ -194,11 +221,21 @@ pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
             .context("the phone has hardware services of the older kind, and no directory for them among the programs its scripts name")?;
         start(&mut out, started(phone, directory, Ready::Property(HARDWARE_DIRECTORY_READY), Vec::new()));
     }
+    if let Some(keys) = older {
+        let instance = keys.rsplit_once('/').map_or(keys.as_str(), |(interface, _)| interface);
+        let strongbox = format!("{instance}/{STRONGBOX}");
+        if phone.services.iter().any(|s| s.described.kind == Kind::Hidl && s.described.name() == strongbox) {
+            let program = behind(phone, "the key service of the secure processor", &strongbox, |file| file.contains("keymaster") && file.contains(STRONGBOX))?;
+            start(&mut out, started(phone, program, Ready::HardwareService(strongbox.clone()), Vec::new()));
+        }
+        let program = behind(phone, "the key service", &keys, |file| file.contains("keymaster") && !file.contains(STRONGBOX))?;
+        let registers = besides(phone, program, &keys, alone);
+        start(&mut out, started(phone, program, Ready::HardwareService(keys), registers));
+    }
     let ready = |name: String, kind: Kind| match kind {
         Kind::Aidl => Ready::Service(name),
         Kind::Hidl => Ready::HardwareService(name),
     };
-    let alone = |_: &Described| false;
     let program = behind(phone, "the credential service", &credentials, |file| file.contains("gatekeeper"))?;
     let registers = besides(phone, program, &credentials, alone);
     start(&mut out, started(phone, program, ready(credentials, credentials_kind), registers));
@@ -207,9 +244,12 @@ pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
         out.extend(weaver(phone)?);
     }
 
-    let program = behind(phone, "the boot control", &boot, |file| file.starts_with(BOOT.0))?;
-    let registers = besides(phone, program, &boot, alone);
-    start(&mut out, started(phone, program, ready(boot, boot_kind), registers));
+    // A phone without A/B slots has no boot control to start.
+    if let Some((boot, boot_kind)) = boot {
+        let program = behind(phone, "the boot control", &boot, |file| file.starts_with(BOOT.0))?;
+        let registers = besides(phone, program, &boot, alone);
+        start(&mut out, started(phone, program, ready(boot, boot_kind), registers));
+    }
     Ok(out)
 }
 
@@ -368,7 +408,13 @@ fn behind<'a>(phone: &'a Phone, what: &str, name: &str, matches: impl Fn(&str) -
         Some(service) => may.iter().copied().filter(|p| !p.script.is_empty() && stem(&p.script) == stem(&service.file)).collect(),
         None => Vec::new(),
     };
-    let matching: Vec<&Program> = may.iter().copied().filter(|p| matches(file_name(p))).collect();
+    // A program whose script names the instances of the interface it
+    // registers is behind those and no other: Samsung's Gatekeeper on the
+    // Galaxy S20 FE says it registers `mdfpp`, beside Qualcomm's, which
+    // names none and registers `default`.
+    let interface = name.rsplit_once('/').map_or(name, |(interface, _)| interface);
+    let another_instance = |p: &Program| p.interfaces.iter().any(|i| i != name && i.rsplit_once('/').is_some_and(|(of, _)| of == interface));
+    let matching: Vec<&Program> = may.iter().copied().filter(|p| matches(file_name(p)) && !another_instance(p)).collect();
     for candidates in [saying, described_with, matching] {
         if let Some(program) = one(phone, what, candidates)? {
             return Ok(program);

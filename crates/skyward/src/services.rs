@@ -27,6 +27,17 @@ const RESTART_DELAY: Duration = Duration::from_secs(1);
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 const READY_POLL: Duration = Duration::from_millis(100);
 
+/// The programs [`retire`] has ended, by path: their supervisors start
+/// them no more, until [`start`] is asked to start one again.
+static RETIRED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// How long a program retired may take to be gone once it is killed.
+const GONE_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn retired(path: &str) -> bool {
+    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).contains(path)
+}
+
 /// Where the kernel says the highest capability it knows.
 const CAP_LAST_CAP: &str = "/proc/sys/kernel/cap_last_cap";
 
@@ -80,6 +91,7 @@ pub fn start(programs: &[Started], libraries: Option<&Path>) -> Result<()> {
         {
             skyward_sys::set_prop(property, "")?;
         }
+        RETIRED.lock().unwrap_or_else(|e| e.into_inner()).remove(&s.path);
         let waiting = s.clone();
         let name = Path::new(&s.path).file_name().map_or_else(|| s.path.clone(), |n| n.to_string_lossy().into_owned());
         thread::Builder::new().name(name).spawn(move || supervise(&s, &who, &given)).context("start a supervising thread")?;
@@ -411,8 +423,12 @@ fn ready(s: &Service) -> Result<()> {
     }
 }
 
-fn supervise(s: &Service, who: &Credentials, given: &Given) -> ! {
+fn supervise(s: &Service, who: &Credentials, given: &Given) {
     loop {
+        if retired(&s.path) {
+            let _ = skyward_sys::kmsg(&format!("{}: retired, not started again", s.path));
+            return;
+        }
         let started = Instant::now();
         let ended = match running(&s.path) {
             Some(pid) => wait_for(pid).map(|()| format!("pid {pid}, left by an earlier recovery service, exited")),
@@ -481,6 +497,35 @@ fn command(s: &Service, who: &Credentials, given: &Given, handed: &[(String, Own
         })
     };
     cmd
+}
+
+/// End `services` for good, the last started first: each is killed and its
+/// supervisor starts it no more, so that nothing runs from the partitions
+/// they were started from and those can be let go of. A program run once
+/// has ended already.
+pub fn retire(services: &[Service]) -> Result<()> {
+    for s in services.iter().rev().filter(|s| !s.oneshot) {
+        RETIRED.lock().unwrap_or_else(|e| e.into_inner()).insert(s.path.clone());
+        // A supervisor that looked before the program was retired may
+        // still start it once more, so it is looked for until it stays gone.
+        let until = Instant::now() + GONE_TIMEOUT;
+        let mut quiet_since = Instant::now();
+        while quiet_since.elapsed() < RESTART_DELAY * 2 {
+            if let Some(pid) = running(&s.path) {
+                if unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } != 0 {
+                    let e = io::Error::last_os_error();
+                    if e.raw_os_error() != Some(libc::ESRCH) {
+                        return Err(e).with_context(|| format!("end {}, pid {pid}", s.path));
+                    }
+                }
+                quiet_since = Instant::now();
+            }
+            ensure!(Instant::now() < until, "{} is still running {} seconds after it was retired", s.path, GONE_TIMEOUT.as_secs());
+            thread::sleep(READY_POLL);
+        }
+        skyward_sys::kmsg(&format!("{}: retired", s.path))?;
+    }
+    Ok(())
 }
 
 /// Lock in memory every file the running programs have mapped or open on

@@ -169,17 +169,32 @@ pub fn libraries() -> Result<Option<PathBuf>> {
 /// go of the file.
 pub fn close_libraries() -> Result<()> {
     let Some(version) = skyward_sys::prop(VENDOR_INTERFACE) else { return Ok(()) };
-    let at = Path::new(BUNDLE_MOUNT).join(format!("com.android.vndk.v{version}"));
+    close_bundle(&format!("com.android.vndk.v{version}"))
+}
+
+/// Close every bundle the recovery opened from the installed system's
+/// partitions, the libraries [`libraries`] opens and the runtime
+/// [`prepare_hardware_directory`] takes the loader of, so that those
+/// partitions can be unmounted.
+pub fn close_bundles() -> Result<()> {
+    close_libraries()?;
+    close_bundle(RUNTIME_BUNDLE)
+}
+
+/// Unmount the bundle `name` where a loop device of the recovery's opened
+/// it, and let the loop device go of its file. One the recovery's own
+/// ramdisk holds is left alone.
+fn close_bundle(name: &str) -> Result<()> {
+    let at = Path::new(BUNDLE_MOUNT).join(name);
     if !skyward_block::mount::is_mount_point(&at)? {
         return Ok(());
     }
     let mounts = fs::read_to_string(MOUNTS).with_context(|| format!("read {MOUNTS}"))?;
-    let device = skyward_block::mount::source_of(&mounts, &at);
+    let Some(device) = skyward_block::mount::source_of(&mounts, &at).filter(|d| d.file_name().is_some_and(|n| n.to_string_lossy().starts_with("loop"))) else {
+        return Ok(());
+    };
     skyward_block::mount::umount(&at)?;
-    if let Some(device) = device.filter(|d| d.file_name().is_some_and(|n| n.to_string_lossy().starts_with("loop"))) {
-        skyward_block::loopdev::detach(&device)?;
-    }
-    Ok(())
+    skyward_block::loopdev::detach(&device)
 }
 
 /// The mount table of the recovery's own processes.
