@@ -127,7 +127,7 @@ careful_reset = true
 # of 2026-10-21, 11-04 and 12-07: those and efs, sec_efs, persist and omr are what changes of the phone's identity as it
 # is used; modemst1, modemst2, fsg, fsc and mdm1m9kefsc hold nothing but zeros, and go along as a set.
 # omr and optics are Samsung's carrier and region settings (50 and 30 MB).
-efs = ["efs", "sec_efs", "persist", "modemst1", "modemst2", "fsg", "fsc", "mdm1m9kefs1", "mdm1m9kefs2", "mdm1m9kefs3", "mdm1m9kefsc", "omr", "optics"]
+efs = ["efs", "sec_efs", "modemst1", "modemst2", "fsg", "fsc", "mdm1m9kefs1", "mdm1m9kefs2", "mdm1m9kefs3", "mdm1m9kefsc", "omr", "optics"]
 # The guard holds every one of these against everything but this: a backup of them made on this very phone (by its serial
 # number) goes back, all of them together, what they hold now being kept in /cache/efs first (docs/r8q-port.md
 # K33). Not yet tried on the phone.
@@ -135,7 +135,10 @@ efs_restore = true
 # Backed up along with them and never written back: what the bootloader, the secure world and its processor keep of this
 # phone (persistent is factory reset protection). An older copy of these written back may keep the phone from starting or
 # its data from opening; a copy is kept for who repairs it by hand. They compress to next to nothing.
-efs_kept = ["param", "up_param", "persistent", "steady", "keydata", "keyrefuge", "keystore", "spu", "spunvm", "secdata", "devinfo", "ssd"]
+# persist holds the store of the secure processor (/secnvm), which checks the screen lock: Android wrote it anew before
+# each of the four raw backups of 2026-10-21 to 12-19, and the processor opens a store only by the marker it last gave
+# it (the vendor's sec_nvm: "both markers mismatch"). An older store may leave the data closed for good.
+efs_kept = ["persist", "param", "up_param", "persistent", "steady", "keydata", "keyrefuge", "keystore", "spu", "spunvm", "secdata", "devinfo", "ssd"]
 # prism (800 MB) holds the carrier settings the ROM zip writes beside super, so it is backed up and restored with
 # the system, as OrangeFox's "Prism Image" is.
 system_images = ["prism"]

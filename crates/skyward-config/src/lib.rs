@@ -1267,6 +1267,7 @@ mod tests {
         assert_eq!(cfg.backup.data_whole_keys, ["keydata", "keyrefuge", "keystore"]);
         assert!(cfg.backup.computer && cfg.keep_last_start);
         assert!(cfg.backup.efs_restore);
+        assert!(cfg.backup.efs_kept.iter().any(|p| p == "persist"), "an older store of the secure processor's never goes back");
         for name in &cfg.backup.efs_kept {
             assert!(!cfg.backup.efs.contains(name) && !cfg.partitions.writable.contains(name), "{name} is only kept");
         }
