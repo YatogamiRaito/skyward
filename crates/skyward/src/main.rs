@@ -31,6 +31,12 @@ mod ondemand;
 #[cfg(target_os = "android")]
 mod partwork;
 #[cfg(target_os = "android")]
+mod processor;
+#[cfg(not(target_os = "android"))]
+mod processor {
+    pub use skyward_sys::power as leave;
+}
+#[cfg(target_os = "android")]
 mod pty;
 #[cfg(target_os = "android")]
 mod readings;
@@ -38,6 +44,8 @@ mod readings;
 mod redact;
 #[cfg(target_os = "android")]
 mod relabel;
+#[cfg(any(target_os = "android", test))]
+mod records;
 #[cfg(any(target_os = "android", test))]
 mod reset;
 #[cfg(target_os = "android")]
@@ -167,6 +175,16 @@ enum Cmd {
     /// has no name yet.
     #[cfg(target_os = "android")]
     Keys,
+    /// Start the phone's secure processor as answering a screen lock does,
+    /// ask nothing of it, say what it wrote to its records, and let go of
+    /// it. It is not started again until the phone restarts. Refused where
+    /// the recovery service has the programs of the phone's keys running.
+    #[cfg(target_os = "android")]
+    Processor {
+        /// Device configuration, e.g. devices/r8q.toml.
+        #[arg(long)]
+        config: String,
+    },
     /// List the display connectors, their modes, CRTCs and planes.
     #[cfg(target_os = "android")]
     Kms {
@@ -299,7 +317,7 @@ fn main() -> Result<()> {
         Cmd::Sideload => std::process::exit(skyward_install::commands::sideload()),
         Cmd::Reboot { target } => {
             let p = Power::parse(&target).ok_or_else(|| anyhow!("unknown target {target:?}"))?;
-            skyward_sys::power(p)
+            processor::leave(p)
         }
         Cmd::Guard { config, read_only } => {
             use skyward_block::guard::Guard;
@@ -391,6 +409,31 @@ fn main() -> Result<()> {
             for line in keys::describe(&found.steps?) {
                 println!("{line}");
             }
+            Ok(())
+        }
+        #[cfg(target_os = "android")]
+        Cmd::Processor { config } => {
+            let cfg = DeviceConfig::load(&config)?;
+            anyhow::ensure!(cfg.secure_processor.is_some(), "{config} names no secure processor");
+            anyhow::ensure!(
+                skyward_sys::prop("hwservicemanager.ready").is_none_or(|v| v.is_empty()),
+                "the programs of the phone's keys run already, as the decrypt page has them started"
+            );
+            ondemand::offer(&cfg);
+            let tried = ondemand::keys_up().and_then(|()| processor::up()).and_then(|()| {
+                println!("the secure processor is up, and agreed with the secure world");
+                let before = processor::records()?;
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                match before == processor::records()? {
+                    true => println!("it wrote nothing to its records in 5 seconds with nothing asked"),
+                    false => println!("it wrote to its records with nothing asked"),
+                }
+                Ok(())
+            });
+            let gone = ondemand::retire();
+            tried?;
+            gone?;
+            println!("it is let go of");
             Ok(())
         }
         #[cfg(target_os = "android")]
@@ -928,7 +971,7 @@ fn recovery() -> Result<()> {
             skyward_sys::kmsg(&format!("misc arguments this recovery does not know: {:?}", request.unknown))?;
         }
         if request.work == bcb::Work::Exit {
-            return skyward_sys::power(if request.shutdown_after { Power::Off } else { Power::System });
+            return processor::leave(if request.shutdown_after { Power::Off } else { Power::System });
         }
         // An update the system asked for starts counting its starts in misc,
         // as Android's own recovery counts them, so that one a restart cuts
@@ -1031,7 +1074,7 @@ fn recovery() -> Result<()> {
                 FAILED_ADB_FOR.as_secs()
             ));
             std::thread::sleep(FAILED_ADB_FOR);
-            let _ = skyward_sys::power(Power::System);
+            let _ = processor::leave(Power::System);
             std::thread::sleep(std::time::Duration::from_secs(30));
         }
     })
@@ -1126,7 +1169,7 @@ fn leave_read_only_mode_in_time() {
     let _ = std::thread::Builder::new().name("read-only-timer".into()).spawn(|| {
         std::thread::sleep(READ_ONLY_FOR);
         let _ = skyward_sys::kmsg("read-only mode: time is up, so the system starts");
-        let _ = skyward_sys::power(Power::System);
+        let _ = processor::leave(Power::System);
     });
 }
 

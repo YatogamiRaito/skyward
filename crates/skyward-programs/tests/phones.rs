@@ -468,7 +468,8 @@ fn the_galaxy_s20_fe_s_keymaster_comes_up_behind_the_directory_of_hardware_servi
     let partitions = PARTITIONS.iter().map(|name| Partition { name: name.to_string(), mounted: mounted(name).into(), at: at.join(name) }).collect();
     let properties: HashMap<String, String> = properties.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
     let lists: Vec<String> = ["vendor/etc/passwd", "odm/etc/passwd", "vendor/etc/group", "odm/etc/group"].iter().map(|list| at.join(list).to_string_lossy().into_owned()).collect();
-    let steps = secure::steps(&Phone::read(partitions, properties, None).unwrap()).unwrap_or_else(|e| panic!("{e:#}"));
+    let phone = Phone::read(partitions, properties, None).unwrap();
+    let steps = secure::steps(&phone).unwrap_or_else(|e| panic!("{e:#}"));
     assert_eq!(
         names(&steps),
         [
@@ -509,4 +510,12 @@ fn the_galaxy_s20_fe_s_keymaster_comes_up_behind_the_directory_of_hardware_servi
         ..program("/vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti", &ON_VENDOR, "system", &["system", "5678"])
     };
     assert_eq!(at("/vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti").service, credentials);
+    // Its Gatekeeper checks a screen lock in the secure processor, which
+    // two programs of Qualcomm's run.
+    let opens = |service: &Service| Service { capabilities: strings(&["DAC_OVERRIDE"]), ..service.clone() };
+    let processor = secure::processor(&phone, &steps).unwrap_or_else(|e| panic!("{e:#}"));
+    let own: Vec<Service> = processor.own.iter().map(|s| s.service.clone()).collect();
+    assert_eq!(own, ["/vendor/bin/spdaemon", "/vendor/bin/sec_nvm"].map(|path| opens(&program(path, &ON_VENDOR, "system", &["system"]))));
+    let through: Vec<Service> = processor.through.iter().map(|s| s.service.clone()).collect();
+    assert_eq!(through, [opens(&strongbox), opens(&credentials)], "the key service in the secure world does not go through it");
 }

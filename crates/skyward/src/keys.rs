@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use skyward_config::Service;
 use skyward_programs::naming::{self, Does};
 use skyward_programs::phone::{self, Partition, Phone, PARTITIONS};
-use skyward_programs::secure::{self, Driver, Step};
+use skyward_programs::secure::{self, Driver, Processor, Step};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -23,6 +23,9 @@ pub struct Found {
     /// What to do to use the phone's keys, in order, or why the partitions
     /// do not say.
     pub steps: Result<Vec<Step>>,
+    /// The programs of the phone's secure processor, or why the partitions
+    /// tell of none that checks a screen lock.
+    pub processor: Result<Processor>,
 }
 
 /// What the partitions of the slot's installed system say. Which build of
@@ -51,7 +54,9 @@ fn found_by(read: impl Fn() -> Result<Phone>) -> Result<Found> {
         name(&unnamed)?;
         phone = read()?;
     }
-    Ok(Found { described: phone.told_of(), steps: secure::steps(&phone) })
+    let steps = secure::steps(&phone);
+    let processor = secure::processor(&phone, steps.as_deref().unwrap_or_default());
+    Ok(Found { described: phone.told_of(), steps, processor })
 }
 
 /// The phone as the partitions of its installed system describe it on a

@@ -330,7 +330,7 @@ const NOT_AB_IMAGES: &str = "This phone has no A/B slots: an image goes only to 
 /// Samsung keeps closed, is refused.
 fn power(target: Target, download_mode: bool) -> Result<()> {
     anyhow::ensure!(!(download_mode && target == Target::Edl), "this phone's bootloader keeps EDL closed");
-    skyward_sys::power(match target {
+    crate::processor::leave(match target {
         Target::System => Power::System,
         Target::Recovery => Power::Recovery,
         Target::Fastboot => Power::Fastboot,
@@ -2847,8 +2847,8 @@ impl Pages<'_> {
 
     /// Settings changed go into their file a moment after the last change,
     /// while nothing else has /metadata: not in fastboot, whose fastbootd
-    /// may, nor while an install, a merge, erasing, a backup or work on
-    /// whole partitions is under way. So do the WLAN networks joined, into
+    /// may, nor while an install, a merge, erasing, a backup, opening
+    /// the data partition or work on whole partitions is under way. So do the WLAN networks joined, into
     /// theirs.
     fn keep_settings(&mut self, now: u64) -> Result<()> {
         let metadata_busy = self.fastboot
@@ -2856,6 +2856,7 @@ impl Pages<'_> {
             || self.merger.is_some()
             || self.eraser.is_some()
             || self.backuper.is_some()
+            || self.decryptor.is_some()
             || self.metadata_restored
             || self.part_worker.is_some()
             || self.systems_worker.as_ref().is_some_and(systems::Worker::busy);

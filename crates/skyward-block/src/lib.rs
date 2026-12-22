@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 pub mod area;
 pub mod dm;
 pub mod erase;
+pub mod ext4;
 pub mod f2fs;
 pub mod fsck;
 pub mod fstab;

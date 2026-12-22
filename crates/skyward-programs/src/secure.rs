@@ -291,6 +291,46 @@ pub fn programs(steps: &[Step]) -> Vec<&Started> {
         .collect()
 }
 
+/// Qualcomm's two programs of the secure processor, by the names of their
+/// files: the one that starts it and loads its apps, and the one that
+/// keeps its records for it, which the first waits for.
+const PROCESSOR: [&str; 2] = ["spdaemon", "sec_nvm"];
+
+/// What lets a program open the device nodes the secure processor's driver
+/// makes while it runs. Android's ueventd gives each to the programs as it
+/// makes it; a recovery's knows none of the phone's rules and leaves it
+/// root's, and the programs ask for some the moment they have had it made.
+const OPENS_ITS_NODES: &str = "DAC_OVERRIDE";
+
+/// The programs of a phone's secure processor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Processor {
+    /// The ones that run it, in the order the phone's init starts them.
+    pub own: Vec<Started>,
+    /// The ones among the steps for the phone's keys that go through it,
+    /// which are started again once it is up: what they made out as they
+    /// started without it is not to be counted on.
+    pub through: Vec<Started>,
+}
+
+/// The programs of the phone's secure processor, where it is what checks a
+/// screen lock: those that run it, and those of `steps` that reach it.
+pub fn processor(phone: &Phone, steps: &[Step]) -> Result<Processor> {
+    let mut own = Vec::new();
+    for file in PROCESSOR {
+        let program = named(phone, file)?.with_context(|| format!("no script of the phone's runs {file}, which its secure processor takes"))?;
+        own.push(started(phone, program, Ready::Nothing, Vec::new()));
+    }
+    let reaches = |name: &str| name.ends_with(&format!("/{STRONGBOX}")) || name.starts_with(&format!("{}@", CREDENTIALS.0));
+    let mut through: Vec<Started> =
+        programs(steps).into_iter().filter(|s| s.service.ready_hardware_service.as_deref().is_some_and(reaches)).cloned().collect();
+    ensure!(!through.is_empty(), "none of the programs for the phone's keys goes through its secure processor");
+    for started in own.iter_mut().chain(&mut through) {
+        started.service.capabilities.push(OPENS_ITS_NODES.into());
+    }
+    Ok(Processor { own, through })
+}
+
 /// What starting the weaver takes: the driver of the chip its secure
 /// element is in, what it reaches the secure element through, and then the
 /// weaver itself.

@@ -2,7 +2,7 @@
 //! own, so the screen keeps up: the keys come from the secure world, and
 //! what a user enters at their screen lock is checked slowly on purpose.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use skyward_binder::driver::Binder;
 use skyward_crypto::data::{self, Closed, Opening};
 use skyward_crypto::keymint::KeyMint;
@@ -74,12 +74,26 @@ impl Decryptor {
 /// those of `user` did not open.
 fn unlock(closed: &[Closed], user: u32, credential: &[u8]) -> Result<Vec<Closed>, NotOpened> {
     let done = (|| {
+        // A phone that checks a screen lock in a secure processor beside
+        // the secure world has it started now, and nothing is asked of it
+        // before it is up: what it answers until then is what it answers
+        // to a wrong try.
+        crate::ondemand::keys_up()?;
+        crate::processor::up()?;
+        let before = crate::processor::records()?;
         let binder = Binder::open()?;
         // A phone that shipped before KeyMint serves its keys through the
         // directory of hardware services; one with none still has KeyMint.
         let hardware = Binder::hardware().ok();
         let service = KeyMint::open(&binder, hardware.as_ref())?;
-        data::unlock(&service, closed, user, credential)
+        let opened = data::unlock(&service, closed, user, credential);
+        if let (Err(e), Some(before)) = (&opened, &before)
+            && Refused::told_by(e) == Some(Refused::Wrong)
+            && !crate::processor::took_a_try(before)
+        {
+            bail!("the phone's secure processor did not take the try, so whether it was right is not known");
+        }
+        opened
     })();
     done.map_err(|e| match Refused::told_by(&e) {
         Some(how) => NotOpened::Refused { how, at: boottime_ms() },

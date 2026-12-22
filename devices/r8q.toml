@@ -72,9 +72,25 @@ load = []
 [firmware]
 partition = "apnhlos"
 
+# measured (2026-12-22, Android 17): Gatekeeper checks a screen lock in the secure processor (spss), which
+# is OFFLINING in recovery. Every try writes its records on persist: a wrong one once, the right one about
+# ten times, each a few ms, onto the older of two copies. The names are the ids of its apps (sp_keymaster,
+# then sp_nvm). init.qcom.rc and init.target.rc make /mnt/vendor/spunvm; nothing mounts there.
+[secure_processor]
+partition = "persist"
+folder = "secnvm"
+records = [
+    { name = "471480361391619214618258156162147168243172_0_0", bytes = 68804 },
+    { name = "471480361391619214618258156162147168243172_0_1", bytes = 68804 },
+    { name = "552412310573718226167662182032189844128_0_0", bytes = 34436 },
+    { name = "552412310573718226167662182032189844128_0_1", bytes = 34436 },
+]
+made = ["/mnt/vendor/spunvm"]
+app = "sp_keymaster"
+
 [partitions]
-# Not mounted yet: persist (/mnt/vendor/persist), which the secure world (qseecomd) uses, is only
-# needed for decryption, and it is held below. Decryption will have to mount it read-only.
+# persist (/mnt/vendor/persist) is held below and mounted only for [secure_processor], once a screen
+# lock is answered.
 mounted = []
 # Never written from the recovery (docs/r8q-port.md, "Safety"). Each is marked read-only in the
 # kernel as the recovery starts, and Skyward's own writes to it are refused. All are partitions

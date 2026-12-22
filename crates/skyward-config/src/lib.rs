@@ -80,6 +80,10 @@ pub struct DeviceConfig {
     /// recovery leaves it out of their reach.
     #[serde(default)]
     pub firmware: Option<FirmwarePartition>,
+    /// The secure processor beside the secure world, on phones that check
+    /// a screen lock in it and whose recovery starts without it.
+    #[serde(default)]
+    pub secure_processor: Option<SecureProcessor>,
     #[serde(default, rename = "service")]
     pub services: Vec<Service>,
     /// The vibration motor's click, on phones that have one.
@@ -245,6 +249,36 @@ pub struct Helper {
 pub struct FirmwarePartition {
     /// The partition's name, without the slot it is of.
     pub partition: String,
+}
+
+/// The secure processor that checks a phone's screen locks, and the
+/// records it keeps on one of the phone's partitions. It writes them at
+/// every try, a wrong one's too, and takes back only the ones it wrote
+/// last, so they are never copied, put back or stood in for: the recovery
+/// starts it over the phone's own partition, and only where every record
+/// is there as it was measured.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SecureProcessor {
+    /// The partition its records are on, mounted where and as the phone's
+    /// own table mounts it.
+    pub partition: String,
+    /// The folder they are in, from the top of the partition.
+    pub folder: String,
+    /// Each file they are kept in.
+    pub records: Vec<ProcessorRecord>,
+    /// Folders its programs wait for, which the phone's init makes.
+    #[serde(default)]
+    pub made: Vec<String>,
+    /// The app in it that the check of a screen lock goes through.
+    pub app: String,
+}
+
+/// One file the secure processor's records are kept in.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ProcessorRecord {
+    pub name: String,
+    /// How long it is, which never changes.
+    pub bytes: u64,
 }
 
 /// A file a driver asks the firmware loader for, and where it is.
@@ -772,6 +806,19 @@ impl DeviceConfig {
             let name = &firmware.partition;
             ensure!(!name.is_empty() && !name.contains('/'), "[firmware] partition: {name} is not a partition's name");
         }
+        if let Some(processor) = &cfg.secure_processor {
+            let plain = |name: &str| !name.is_empty() && !name.contains('/') && name != "." && name != "..";
+            ensure!(plain(&processor.partition), "[secure_processor] partition: {} is not a partition's name", processor.partition);
+            ensure!(plain(&processor.folder), "[secure_processor] folder: {} is not a folder's name", processor.folder);
+            ensure!(!processor.records.is_empty(), "[secure_processor] records: names no file, and the processor is started only over the ones it wrote");
+            for record in &processor.records {
+                ensure!(plain(&record.name) && record.bytes > 0, "[secure_processor] records: {} of {} bytes is no record", record.name, record.bytes);
+            }
+            for folder in &processor.made {
+                ensure!(from_the_top(Path::new(folder)), "[secure_processor] made: {folder} is not an absolute path");
+            }
+            ensure!(!processor.app.is_empty(), "[secure_processor] app is not named");
+        }
         for name in &cfg.partitions.mounted {
             ensure!(!name.is_empty() && !name.contains('/'), "[partitions] mounted: {name} is not a partition's name");
         }
@@ -1036,6 +1083,29 @@ mod tests {
         assert_eq!(cfg.backup.efs, ["modemst1", "modemst2", "fsg", "fsc", "persist"]);
         assert!(cfg.backup.data_skipped.contains(&"vendor/goodix".to_string()));
         assert!(cfg.wipe.logs.contains(&"/data/vendor/bsplog".to_string()));
+    }
+
+    #[test]
+    fn a_secure_processor_is_started_only_over_records_that_are_named() {
+        let base = "[device]\ncodename = \"x\"\n[secure_processor]\npartition = \"persist\"\nfolder = \"secnvm\"\napp = \"a\"\n";
+        let with = |records: &str| DeviceConfig::parse(&format!("{base}records = {records}\n"));
+        assert_eq!(with("[{ name = \"1_0\", bytes = 4 }]").unwrap().secure_processor.unwrap().records[0].bytes, 4);
+        for wrong in ["[]", "[{ name = \"../1\", bytes = 4 }]", "[{ name = \"1\", bytes = 0 }]"] {
+            assert!(with(wrong).is_err(), "{wrong}");
+        }
+        assert!(DeviceConfig::parse("[device]\ncodename = \"x\"\n").unwrap().secure_processor.is_none());
+    }
+
+    #[test]
+    fn the_s20_fe_s_secure_processor_keeps_two_copies_of_two_records() {
+        let cfg = DeviceConfig::parse(include_str!("../../../devices/r8q.toml")).unwrap();
+        let processor = cfg.secure_processor.expect("its Gatekeeper checks a screen lock in the secure processor");
+        assert_eq!((processor.partition.as_str(), processor.folder.as_str(), processor.app.as_str()), ("persist", "secnvm", "sp_keymaster"));
+        let copies: Vec<(&str, u64)> = processor.records.iter().map(|r| (r.name.rsplit_once('_').unwrap().1, r.bytes)).collect();
+        assert_eq!(copies, [("0", 68804), ("1", 68804), ("0", 34436), ("1", 34436)]);
+        assert!(cfg.partitions.protected.contains(&processor.partition), "held but for the time the processor runs");
+        assert!(!cfg.backup.efs.contains(&processor.partition), "older records put back would lock it out");
+        assert!(cfg.partitions.mounted.is_empty(), "not mounted until a screen lock is answered");
     }
 
     #[test]

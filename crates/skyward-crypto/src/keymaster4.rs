@@ -15,6 +15,7 @@
 //! build only, and one written back would leave the phone's own system,
 //! started under its own build, with keys it can no longer use.
 
+use crate::sharedsecret::Parameters;
 use crate::token::Token;
 use anyhow::{bail, ensure, Context, Result};
 use skyward_binder::hidl::{Answer, Message, FRAME_BYTES};
@@ -24,6 +25,9 @@ use skyward_binder::hidl::{Answer, Message, FRAME_BYTES};
 /// secure processor.
 pub const INTERFACE: &str = "android.hardware.keymaster@4.0::IKeymasterDevice";
 pub const INSTANCE: &str = "default";
+
+/// The one in the secure processor.
+pub const IN_PROCESSOR: &str = "strongbox";
 
 /// A parameter: its tag, then its value as a number, then its bytes, as a
 /// frame sixteen bytes in.
@@ -163,6 +167,38 @@ pub fn write_nothing_vouched(call: &mut Message) {
     call.inside(Vec::new(), at, VOUCHED_MAC as u64);
 }
 
+/// What one key service brings to the agreement on the key notes are
+/// signed with: the frame of its seed, then its number used once.
+const SHARED_BYTES: usize = 0x30;
+const SHARED_NONCE: std::ops::Range<usize> = 0x10..0x30;
+
+/// Write what every key service brought to the agreement: the frame, what
+/// each brought, and each one's seed, in that order.
+pub fn write_shared(call: &mut Message, all: &[Parameters]) -> Result<()> {
+    let frame = call.structure(Message::frame(all.len()).to_vec());
+    let mut items = vec![0u8; all.len() * SHARED_BYTES];
+    for (item, p) in items.as_chunks_mut::<SHARED_BYTES>().0.iter_mut().zip(all) {
+        ensure!(p.nonce.len() == SHARED_NONCE.len(), "a number used once of {} bytes", p.nonce.len());
+        item[..FRAME_BYTES].copy_from_slice(&Message::frame(p.seed.len()));
+        item[SHARED_NONCE].copy_from_slice(&p.nonce);
+    }
+    let items_at = call.inside(items, frame, 0);
+    for (i, p) in all.iter().enumerate() {
+        call.inside(p.seed.clone(), items_at, (i * SHARED_BYTES) as u64);
+    }
+    Ok(())
+}
+
+/// Read what a key service brings to the agreement.
+pub fn read_shared(read: &mut Answer) -> Result<Parameters> {
+    let raw = read.buffer().context("read what the key service brings")?;
+    ensure!(raw.len() == SHARED_BYTES, "what the key service brings came in {} bytes", raw.len());
+    let count = u32::from_le_bytes(raw[8..12].try_into().expect("four bytes")) as usize;
+    let seed = read.buffer().context("read the seed the key service keeps")?;
+    ensure!(seed.len() == count, "a seed of {} bytes where its frame counts {count}", seed.len());
+    Ok(Parameters { seed: seed.to_vec(), nonce: raw[SHARED_NONCE].to_vec() })
+}
+
 /// How many items a frame the service handed back counts.
 fn counted(frame: &[u8]) -> Result<usize> {
     ensure!(frame.len() == FRAME_BYTES, "a frame of {} bytes", frame.len());
@@ -288,7 +324,7 @@ pub fn gcm_parameters<'a>(app_id: &'a [u8], nonce: &'a [u8]) -> Vec<(i32, Value<
 }
 
 #[cfg(target_os = "android")]
-pub use device::Keymaster4;
+pub use device::{agree, Keymaster4};
 
 #[cfg(target_os = "android")]
 mod device {
@@ -298,6 +334,8 @@ mod device {
 
     /// The calls, by their place among the interface's methods.
     const GET_HARDWARE_INFO: u32 = 1;
+    const GET_HMAC_SHARING_PARAMETERS: u32 = 2;
+    const COMPUTE_SHARED_HMAC: u32 = 3;
     const GET_KEY_CHARACTERISTICS: u32 = 9;
     const BEGIN: u32 = 16;
     const UPDATE: u32 = 17;
@@ -331,11 +369,53 @@ mod device {
         pub given: Vec<Given>,
     }
 
+    /// Have the key service of the secure world and the one of the secure
+    /// processor agree on the key notes are signed with, as Android's own
+    /// key service has them agree as the phone starts, in the order it
+    /// gives what they brought: sorted. Until they have, a note written in
+    /// the secure processor is none to the secure world.
+    pub fn agree(hardware: &Binder) -> Result<()> {
+        let mut parts = Vec::new();
+        for instance in [INSTANCE, IN_PROCESSOR] {
+            let device = hidl::find(hardware, INTERFACE, instance)?.with_context(|| format!("{INTERFACE}/{instance} is not running"))?;
+            parts.push((instance, Keymaster4 { device }));
+        }
+        let mut all = parts.iter().map(|(name, part)| part.shared().with_context(|| name.to_string())).collect::<Result<Vec<_>>>()?;
+        all.sort();
+        let said = parts.iter().map(|(name, part)| part.compute(&all).with_context(|| name.to_string())).collect::<Result<Vec<_>>>()?;
+        ensure!(said.windows(2).all(|two| two[0] == two[1]), "the secure processor worked out another key than the secure world");
+        Ok(())
+    }
+
     impl<'a> Keymaster4<'a> {
         /// The service, where it has registered with the directory of
         /// hardware services.
         pub fn open(hardware: &'a Binder) -> Result<Option<Keymaster4<'a>>> {
             Ok(hidl::find(hardware, INTERFACE, INSTANCE)?.map(|device| Keymaster4 { device }))
+        }
+
+        /// What the service brings to the agreement on the key notes are
+        /// signed with.
+        fn shared(&self) -> Result<Parameters> {
+            const ASKED: &str = "ask what the key service brings to the agreement";
+            let reply = self.device.transact(GET_HMAC_SHARING_PARAMETERS, &Message::call(INTERFACE)).context(ASKED)?;
+            let mut read = Answer::new(reply.bytes());
+            read.status().context(ASKED)?;
+            answered(read.i32()?, ASKED)?;
+            read_shared(&mut read)
+        }
+
+        /// Have the service work out the key from what `all` brought, and
+        /// give what tells whether it is the one the others worked out.
+        fn compute(&self, all: &[Parameters]) -> Result<Vec<u8>> {
+            const ASKED: &str = "have the key service work out the key notes are signed with";
+            let mut call = Message::call(INTERFACE);
+            write_shared(&mut call, all)?;
+            let reply = self.device.transact(COMPUTE_SHARED_HMAC, &call).context(ASKED)?;
+            let mut read = Answer::new(reply.bytes());
+            read.status().context(ASKED)?;
+            answered(read.i32()?, ASKED)?;
+            read_bytes(&mut read)
         }
 
         pub fn describe(&self) -> Result<Described> {
@@ -548,6 +628,29 @@ mod tests {
         address(&mut reply, &[]);
         let given = read_characteristics(&mut Answer::new(&reply)).unwrap();
         assert_eq!(given.iter().map(|g| g.number).collect::<Vec<_>>(), vec![1, 160000]);
+    }
+
+    #[test]
+    fn what_the_key_services_bring_is_written_and_read_as_the_phones_proxy_does() {
+        let all = [Parameters { seed: Vec::new(), nonce: vec![1; 32] }, Parameters { seed: vec![7; 32], nonce: vec![2; 32] }];
+        let mut call = Message::call(INTERFACE);
+        write_shared(&mut call, &all).unwrap();
+        let (values, addresses) = (skyward_binder::parcel::Payload::values(&call), skyward_binder::parcel::Payload::addresses(&call));
+        let field = |i: usize, at: usize| u64::from_le_bytes(values[addresses[i] as usize + at..addresses[i] as usize + at + 8].try_into().unwrap());
+        assert_eq!((0..4).map(|i| field(i, 16)).collect::<Vec<_>>(), [16, 0x60, 0, 32], "the frame, both, and each one's seed");
+        assert_eq!((1..4).map(|i| (field(i, 24), field(i, 32))).collect::<Vec<_>>(), [(0, 0), (1, 0), (1, 0x30)], "each inside what points at it");
+        let items = unsafe { std::slice::from_raw_parts(field(1, 8) as *const u8, 0x60) };
+        assert_eq!((items[8], &items[0x10..0x30], items[0x38], &items[0x40..0x60]), (0, &[1u8; 32][..], 32, &[2u8; 32][..]));
+
+        let mut reply = Vec::new();
+        address(&mut reply, &items[0x30..]);
+        address(&mut reply, &all[1].seed);
+        assert_eq!(read_shared(&mut Answer::new(&reply)).unwrap(), all[1]);
+        let mut short = Vec::new();
+        address(&mut short, &items[0x30..]);
+        address(&mut short, &[7; 31]);
+        assert!(read_shared(&mut Answer::new(&short)).is_err(), "fewer bytes than the frame counts");
+        assert!(write_shared(&mut Message::call(INTERFACE), &[Parameters::default()]).is_err(), "no number used once");
     }
 
     #[test]

@@ -10,8 +10,9 @@
 //! secure world sees what it sees as the system starts.
 
 use crate::{keys, secure, services};
-use anyhow::{ensure, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use skyward_config::{DeviceConfig, Service};
+use skyward_programs::secure::Processor;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -21,8 +22,16 @@ use std::sync::{Mutex, OnceLock};
 /// a phone that starts them as the recovery starts.
 static OFFERED: OnceLock<DeviceConfig> = OnceLock::new();
 
-/// The programs started, once they are.
-static UP: Mutex<Option<Vec<Service>>> = Mutex::new(None);
+/// What is up, once it is.
+static UP: Mutex<Option<Up>> = Mutex::new(None);
+
+struct Up {
+    /// The programs started.
+    programs: Vec<Service>,
+    /// The programs of the phone's secure processor, which are not, or why
+    /// they are not known.
+    processor: Result<Processor, String>,
+}
 
 /// Where the partitions are, and what of one holds its header.
 const BY_NAME: &str = "/dev/block/by-name";
@@ -36,6 +45,19 @@ const HEADER_BYTES: usize = 8192;
 /// Have the phone's keys started on demand, as `cfg` says to start them.
 pub fn offer(cfg: &DeviceConfig) {
     let _ = OFFERED.set(cfg.clone());
+}
+
+/// The configuration [`offer`] was given, where it was.
+pub fn offered() -> Option<&'static DeviceConfig> {
+    OFFERED.get()
+}
+
+/// The programs of the phone's secure processor, as the partitions the
+/// programs of its keys were started from tell of them.
+pub fn processor() -> Result<Processor> {
+    let up = UP.lock().unwrap_or_else(|e| e.into_inner());
+    let up = up.as_ref().context("the programs of the phone's keys are not up")?;
+    up.processor.clone().map_err(|e| anyhow!(e))
 }
 
 /// Start the programs that use the phone's keys where they are started on
@@ -59,6 +81,7 @@ pub fn keys_up() -> Result<()> {
     if let Some(steps) = found.as_ref().ok().and_then(|found| found.steps.as_deref().ok()) {
         programs.extend(keys::programs(steps));
     }
+    let processor = found.as_ref().map_err(|e| format!("{e:#}")).and_then(|found| found.processor.as_ref().cloned().map_err(|e| format!("{e:#}")));
     if let Err(e) = crate::bring_up_with(cfg, &props, found) {
         let ended = services::retire(&programs).and_then(|()| secure::close_bundles());
         return Err(match ended {
@@ -66,17 +89,20 @@ pub fn keys_up() -> Result<()> {
             Err(r) => e.context(format!("and ending what was started failed: {r:#}")),
         });
     }
-    *up = Some(programs);
+    *up = Some(Up { programs, processor });
     Ok(())
 }
 
 /// End the programs [`keys_up`] started, where it did, and close the
 /// bundles of libraries opened for them, so that nothing holds the
-/// partitions in super. They are started again when asked for.
+/// partitions in super. They are started again when asked for. The secure
+/// processor, whose own programs run from there too, is let go of first,
+/// and is not started again.
 pub fn retire() -> Result<()> {
+    crate::processor::let_go()?;
     let mut up = UP.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(programs) = up.take() {
-        services::retire(&programs)?;
+    if let Some(up) = up.take() {
+        services::retire(&up.programs)?;
         secure::close_bundles()?;
     }
     Ok(())
