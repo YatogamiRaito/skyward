@@ -76,7 +76,12 @@ partition = "apnhlos"
 # is OFFLINING in recovery. Every try writes its records on persist: a wrong one once, the right one about
 # ten times, each a few ms, onto the older of two copies. The names are the ids of its apps (sp_keymaster,
 # then sp_nvm). init.qcom.rc and init.target.rc make /mnt/vendor/spunvm; nothing mounts there.
+# Off: written and tested on a computer only. Were the records to go wrong, Android would no longer take
+# the screen lock, and an encrypted full backup would not bring the files back, so it is first to be
+# tried on a phone whose data may be lost. Until then the decrypt page says files are not opened here;
+# what opens without a lock (installs, full backup) is not touched by this.
 [secure_processor]
+enabled = false
 partition = "persist"
 folder = "secnvm"
 records = [

@@ -34,6 +34,9 @@ pub struct State {
     /// The phone has a microSD card slot, which the pages offer as a place
     /// of its own.
     pub card_slot: bool,
+    /// The recovery does not open the files a screen lock guards on this
+    /// phone: the decrypt page says so and asks for no lock.
+    pub locks_unsupported: bool,
     pub dark: bool,
     /// The screen's brightness, as a share of the panel's normal maximum.
     pub brightness: f32,
@@ -328,6 +331,7 @@ impl Default for State {
             languages: Lang::ALL.to_vec(),
             download_mode: false,
             card_slot: false,
+            locks_unsupported: false,
             dark: false,
             brightness: START_BRIGHTNESS,
             // Two minutes.

@@ -259,6 +259,11 @@ pub struct FirmwarePartition {
 /// is there as it was measured.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SecureProcessor {
+    /// Whether the recovery starts it. Off, no screen lock is asked for or
+    /// answered, and the decrypt page says the phone's files are not
+    /// opened here.
+    #[serde(default)]
+    pub enabled: bool,
     /// The partition its records are on, mounted where and as the phone's
     /// own table mounts it.
     pub partition: String,
@@ -1103,6 +1108,7 @@ mod tests {
         assert_eq!((processor.partition.as_str(), processor.folder.as_str(), processor.app.as_str()), ("persist", "secnvm", "sp_keymaster"));
         let copies: Vec<(&str, u64)> = processor.records.iter().map(|r| (r.name.rsplit_once('_').unwrap().1, r.bytes)).collect();
         assert_eq!(copies, [("0", 68804), ("1", 68804), ("0", 34436), ("1", 34436)]);
+        assert!(!processor.enabled, "not tried on a phone: off until it is");
         assert!(cfg.partitions.protected.contains(&processor.partition), "held but for the time the processor runs");
         assert!(!cfg.backup.efs.contains(&processor.partition), "older records put back would lock it out");
         assert!(cfg.partitions.mounted.is_empty(), "not mounted until a screen lock is answered");

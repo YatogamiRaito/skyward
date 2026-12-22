@@ -562,6 +562,7 @@ fn main() -> Result<()> {
             let mut closed = opening.closed;
             let asked = closed.iter().find(|c| !c.made_up).map(|c| c.user);
             if let (Some(credential), Some(user), Some(service)) = (&credential, asked, &service) {
+                processor::command_answers()?;
                 closed = data::unlock(service, &closed, user, credential.as_bytes())?;
             }
             for c in &closed {

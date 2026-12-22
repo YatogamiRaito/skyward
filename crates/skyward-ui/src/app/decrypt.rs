@@ -166,11 +166,12 @@ impl App {
         }
     }
 
-    /// Whether the screen lock asked for takes what is entered: not while
+    /// Whether the screen lock asked for takes what is entered: not on a
+    /// phone whose locks the recovery does not answer, nor while
     /// a try is checked, nor while the secure hardware holds off further
     /// ones for a time the page counts down.
     pub(super) fn lock_takes(&self) -> bool {
-        matches!(self.state.data, Data::Locked { checking: false, .. }) && !matches!(self.state.turned_down, Some(TurnedDown::Wait { .. }))
+        !self.state.locks_unsupported && matches!(self.state.data, Data::Locked { checking: false, .. }) && !matches!(self.state.turned_down, Some(TurnedDown::Wait { .. }))
     }
 
     /// The user starts to enter their screen lock again: what the page
@@ -319,6 +320,20 @@ mod tests {
         assert!(tap(&mut app, &f, &i, Action::Open(Screen::Decrypt)).is_empty(), "open already, it is not opened again");
         let mut first = App::new(Screen::Decrypt, W, H, PPD);
         assert_eq!(first.arrive(), vec![Effect::OpenData], "a recovery that starts on the page opens it as well");
+    }
+
+    #[test]
+    fn a_phone_whose_locks_are_not_answered_is_asked_for_none() {
+        let (f, i) = (fonts(), info());
+        let mut app = opened(Screen::Decrypt, &f, &i);
+        app.state.locks_unsupported = true;
+        for keys in [Keys::Pattern, Keys::Digits, Keys::Letters] {
+            app.data_waiting(Some((0, keys)));
+            assert!(!keys_shown(&mut app, &f, &i) && app.frame(&f, &i).pattern.is_none(), "{keys:?}: nothing to enter");
+            assert!(!app.lock_takes());
+            assert!(app.frame(&f, &i).hits.iter().any(|h| matches!(h.action, Action::Skip)), "the way off the page stays");
+        }
+        assert!(!app.state.data.storage_open(), "the files are not said to be open");
     }
 
     #[test]

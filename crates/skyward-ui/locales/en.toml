@@ -836,6 +836,10 @@ enter_lock = "Enter the screen lock"
 enter_lock_of = "Enter user {user}'s screen lock"
 checking = "Checking"
 to_see_files = "Decrypt to see the phone's files"
+# In the screen lock's place, on a phone whose files the recovery does
+# not open.
+unsupported = "Decrypting your files isn't supported on this phone"
+works_without = "Installing a ROM and a full backup work without it"
 # Under the title once the phone's secure hardware has turned down what
 # was entered: a pattern, or a PIN or password.
 wrong_pattern = "Wrong pattern"

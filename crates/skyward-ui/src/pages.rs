@@ -727,6 +727,9 @@ pub fn specs(cx: &Ctx) -> Frame {
 pub fn decrypt(cx: &Ctx) -> Frame {
     let (c, l) = (page(cx), cx.state.lang);
     match &cx.state.data {
+        Data::Locked { .. } if cx.state.locks_unsupported => {
+            data_status(cx, c, Icon::Lock, l.pick(texts::decrypt::UNSUPPORTED), Some(l.pick(texts::decrypt::WORKS_WITHOUT)), None)
+        }
         Data::Locked { user, keys, checking } => code(cx, c, *user, *keys, *checking),
         Data::Closed | Data::Opening => data_status(
             cx,
@@ -768,7 +771,10 @@ fn data_status(cx: &Ctx, mut c: Canvas, icon: Icon, title: &str, note: Option<&s
         out.push(Hit { rect: again, action: Action::OpenData });
     }
     let leave_cy = m.h as f32 - m.dp(64.0);
-    let leave = l.pick(if matches!(cx.state.data, Data::Open | Data::Erased) { texts::common::DONE } else { texts::decrypt::NOT_NOW });
+    // A lock shows here only where the recovery answers none: there is
+    // nothing to put off.
+    let done = matches!(cx.state.data, Data::Open | Data::Erased | Data::Locked { .. });
+    let leave = l.pick(if done { texts::common::DONE } else { texts::decrypt::NOT_NOW });
     c.text_center(&f.heading, leave, x, leave_cy, m.row_title_px, t.pal.accent);
     out.push(Hit { rect: Rect::new(x - m.dp(80.0), leave_cy - m.dp(24.0), m.dp(160.0), m.dp(48.0)), action: Action::Skip });
     Frame { header: false, ..Frame::new(t, c, out, l.pick(texts::page::DECRYPT), 0.0) }

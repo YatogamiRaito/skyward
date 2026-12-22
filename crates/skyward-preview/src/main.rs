@@ -1543,7 +1543,7 @@ fn main() -> Result<()> {
     // The decrypt page once the phone's secure hardware has turned down
     // what was entered: said wrong, a pattern still on the grid, and held
     // off, for a time counted down or one it did not tell the length of.
-    let turned_down: [PageShot; 11] = [
+    let turned_down: [PageShot; 12] = [
         ("210-decrypt-light-wrong-pattern", Screen::Decrypt, false, &|app| {
             app.data_waiting(Some((0, Keys::Pattern)));
             app.state.pattern = vec![0, 3, 4, 5, 8];
@@ -1553,6 +1553,10 @@ fn main() -> Result<()> {
             app.data_waiting(Some((10, Keys::Pattern)));
             app.state.pattern = vec![0, 3, 4, 5, 8];
             app.unlock_failed(NotUnlocked::Wrong, 0);
+        }),
+        ("212-decrypt-dark-unsupported", Screen::Decrypt, true, &|app| {
+            app.state.locks_unsupported = true;
+            app.data_waiting(Some((0, Keys::Pattern)));
         }),
         ("210-decrypt-light-wrong-digits", Screen::Decrypt, false, &|app| {
             app.data_waiting(Some((0, Keys::Digits)));

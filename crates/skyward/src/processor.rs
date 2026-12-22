@@ -61,6 +61,21 @@ const QUIET_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long after a wrong answer its write may show.
 const TRY_SHOWS: Duration = Duration::from_secs(2);
 
+/// Said where the configuration keeps the processor off.
+const UNSUPPORTED: &str = "opening the files a screen lock guards is not supported on this phone";
+
+/// Refuse to answer a screen lock where the configuration in the ramdisk
+/// keeps the processor it is checked in off, or has it started by the
+/// recovery service alone: for a command, which starts none.
+pub fn command_answers() -> Result<()> {
+    let config = Path::new("/").join(ramdisk::CONFIG);
+    if config.exists() && let Some(spec) = DeviceConfig::load(&config)?.secure_processor {
+        ensure!(spec.enabled, "{UNSUPPORTED}");
+        bail!("this phone's screen lock is answered on the decrypt page only");
+    }
+    Ok(())
+}
+
 /// The processor as this program runs it.
 struct Running {
     spec: SecureProcessor,
@@ -96,6 +111,7 @@ fn signaled(event: u32) -> Result<bool> {
 /// signed. The programs of the phone's keys are up by then.
 pub fn up() -> Result<()> {
     let Some(spec) = ondemand::offered().and_then(|cfg| cfg.secure_processor.clone()) else { return Ok(()) };
+    ensure!(spec.enabled, "{UNSUPPORTED}");
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     match *state {
         State::Up(_) => return Ok(()),

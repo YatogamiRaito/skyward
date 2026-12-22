@@ -458,6 +458,7 @@ impl App {
         let t = self.pane_theme(pane);
         let keypad = pane == Pane::Detail
             && self.screen() == Screen::Decrypt
+            && !self.state.locks_unsupported
             && matches!(self.state.data, Data::Locked { keys: Keys::Digits, .. });
         let (r, radius) = focus::lit(&t, spot.stop, self.place_on(pane, &spot, offset)?, keypad);
         let held = matches!(self.button, Some((_, Press::Power { .. } | Press::Slide { .. })));

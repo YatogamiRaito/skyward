@@ -1755,6 +1755,7 @@ impl<'a> Pages<'a> {
         app.speak_only(Lang::drawn_by(|ch| fonts.body.has(ch)));
         app.state.download_mode = cfg.device.download_mode;
         app.state.card_slot = cfg.device.card_slot;
+        app.state.locks_unsupported = cfg.secure_processor.as_ref().is_some_and(|p| !p.enabled);
         // The device's own starting brightness, which a brightness kept
         // from an earlier start then takes the place of.
         if let Some(start) = cfg.display.start_brightness.filter(|b| (0.02..=1.0).contains(b)) {
