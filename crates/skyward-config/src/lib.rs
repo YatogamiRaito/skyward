@@ -1368,19 +1368,21 @@ mod tests {
     }
 
     #[test]
-    fn r8q_is_made_for_the_sm_g780g_and_sm_g781b_and_no_other_s20_fe() {
+    fn r8q_is_made_for_four_s20_fe_models_and_no_other() {
         let cfg = DeviceConfig::parse(include_str!("../../../devices/r8q.toml")).unwrap();
         let d = &cfg.device;
-        assert_eq!(d.models, ["SM-G780G", "SM-G781B"]);
+        assert_eq!(d.models, ["SM-G780G", "SM-G781B", "SM-G7810", "SM-G781N"]);
+        assert_eq!(d.model_of(Some("G7810ZCU3GVK7"), None), Some("SM-G7810"));
+        assert_eq!(d.model_of(Some("G781NKSU5HXX1"), None), Some("SM-G781N"));
         assert_eq!(d.model_of(Some("G780GXXSHEYJ1"), None), Some("SM-G780G"));
         assert_eq!(d.model_of(Some("G781BXXSIHYJ1"), Some("SM-G781B")), Some("SM-G781B"));
-        for other in ["G781NKSU5HXX1", "G781UUEU4GVK1", "G781WVLS3GWA1", "G7810ZCU3GVK7", "G780FXXU9HXX1"] {
+        for other in ["G781UUEU4GVK1", "G781WVLS3GWA1", "G781VSQS9HWK1", "G780FXXU9HXX1"] {
             assert_eq!(d.model_of(Some(other), None), None, "{other}");
             assert_eq!(d.model_of(Some(other), Some("SM-G781B")), None, "the bootloader decides: {other}");
         }
         assert_eq!(d.model_of(None, Some("SM-G781B")), Some("SM-G781B"), "no bootloader: the model it names");
         assert_eq!(d.model_of(Some(""), Some("SM-G780G")), Some("SM-G780G"), "an empty bootloader counts as none");
-        assert_eq!(d.model_of(None, Some("SM-G781N")), None);
+        assert_eq!(d.model_of(None, Some("SM-G781U")), None);
         assert_eq!(d.model_of(None, None), None);
         let open = DeviceConfig::parse("[device]\ncodename = \"x\"\n").unwrap();
         assert_eq!(open.device.model_of(Some("anything"), None), None, "no models named, none matched (and none held)");
