@@ -750,6 +750,11 @@ download_and_update = "Download and update"
 from_github = "The new version is downloaded from GitHub and goes into the recovery partitions once its SHA-256 checks out. The system and user data are left as they are."
 both_slots = "The new version goes into the recovery partition of the slot that starts next, and into the other slot's where it holds Skyward."
 reboot_to_use = "Once updated, reboot to recovery to use the new version."
+# The same on a phone without slots, which has one recovery partition.
+writing_only = "Writing the recovery partition"
+in_only = "Skyward {version} is in the recovery partition."
+partly_only = "The recovery partition was only partly written, so rebooting to recovery may not start Skyward. Update again, and reboot once it's done."
+from_github_only = "The new version is downloaded from GitHub and goes into the recovery partition once its SHA-256 checks out. The system and user data are left as they are."
 
 [settings]
 light_mode = "Light mode"

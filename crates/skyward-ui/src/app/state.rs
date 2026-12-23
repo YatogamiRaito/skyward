@@ -117,6 +117,12 @@ pub struct State {
     /// The phone keeps its recovery in a partition of each slot, which the
     /// install page then offers to keep Skyward in.
     pub recovery_partitions: bool,
+    /// The phone has no slots, and updates Skyward in its only recovery
+    /// partition from releases of its own.
+    pub single_recovery: bool,
+    /// The date this Skyward was released on, where the phone's releases go
+    /// by it.
+    pub release: Option<String>,
     /// Skyward goes back into the recovery partitions an install writes
     /// over.
     pub keep_recovery: bool,
@@ -366,6 +372,8 @@ impl Default for State {
             script_output: Vec::new(),
             check_signature: false,
             recovery_partitions: false,
+            single_recovery: false,
+            release: None,
             keep_recovery: true,
             reflash: None,
             mounts: Ok(Vec::new()),
@@ -658,11 +666,12 @@ impl State {
 
     /// Whether the phone has the page `screen`: the WLAN page where the
     /// recovery brings the phone's WLAN up, and updating Skyward where the
-    /// phone also keeps its recovery in a partition of each slot.
+    /// phone also keeps its recovery in a partition of each slot, or in its
+    /// only one with releases of its own.
     pub fn offers(&self, screen: Screen) -> bool {
         match screen {
             Screen::Wlan => self.wlan.is_some(),
-            Screen::SkywardUpdate => self.wlan.is_some() && self.recovery_partitions,
+            Screen::SkywardUpdate => self.wlan.is_some() && (self.recovery_partitions || self.single_recovery),
             Screen::Systems => self.dual_boot,
             Screen::Choose(Place::Card) => self.card_slot,
             _ => true,

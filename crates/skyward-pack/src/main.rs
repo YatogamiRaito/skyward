@@ -111,6 +111,12 @@ enum Cmd {
         /// held, and nothing that writes started, to bring a port up.
         #[arg(long)]
         read_only: bool,
+        /// The date the image is released on, such as 2026.12.24, or
+        /// 2026.12.24-2 for a second that day: what its update page
+        /// compares the phone's own releases with. Asked for where the
+        /// device configuration names them, and only there.
+        #[arg(long)]
+        release: Option<String>,
         #[arg(long)]
         out: PathBuf,
     },
@@ -168,7 +174,7 @@ fn main() -> Result<()> {
             img.kernel = BootImage::read(&kernel)?.kernel;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, binary, system_init, config, supplicant, font, font_license, mono, mono_license, kernel, dtb, recovery_dtbo, recovery_fstab, os_version_of, read_only, out } => {
+        Cmd::Recovery { stock, binary, system_init, config, supplicant, font, font_license, mono, mono_license, kernel, dtb, recovery_dtbo, recovery_fstab, os_version_of, read_only, release, out } => {
             let size = partition_size(&stock)?;
             let mut img = BootImage::read(&stock)?;
             let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
@@ -249,6 +255,15 @@ fn main() -> Result<()> {
             rd.add(paths::FONT, 0o644, read(&font)?)?;
             if let Some(table) = &recovery_fstab {
                 rd.replace(paths::RECOVERY_FSTAB, read(table)?)?;
+            }
+            match (&device.releases, &release) {
+                (Some(_), Some(date)) => {
+                    date.parse::<skyward_config::ReleaseDate>()?;
+                    rd.add(paths::RELEASE, 0o644, format!("{date}\n").into_bytes())?;
+                }
+                (Some(_), None) => anyhow::bail!("{} has releases of its own: name this one's date with --release", config.display()),
+                (None, Some(_)) => anyhow::bail!("{} has no releases of its own, and --release names one", config.display()),
+                (None, None) => {}
             }
             if read_only {
                 rd.add(paths::READ_ONLY, 0o644, b"This recovery starts in read-only mode: it holds every partition but misc, and starts nothing that writes.\n".to_vec())?;

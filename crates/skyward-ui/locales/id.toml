@@ -653,6 +653,10 @@ download_and_update = "Download dan update"
 from_github = "Versi baru didownload dari GitHub dan ditulis ke partisi recovery setelah SHA-256-nya cocok. Sistem dan data pengguna tidak diubah."
 both_slots = "Versi baru ditulis ke partisi recovery slot yang digunakan pada booting berikutnya, dan ke partisi recovery slot lainnya jika slot itu berisi Skyward."
 reboot_to_use = "Setelah diupdate, mulai ulang ke recovery untuk menggunakan versi baru."
+writing_only = "Menulis partisi recovery"
+in_only = "Skyward {version} ada di partisi recovery."
+partly_only = "Partisi recovery baru ditulis sebagian, jadi mulai ulang ke recovery mungkin tidak menjalankan Skyward. Update lagi, lalu mulai ulang setelah selesai."
+from_github_only = "Versi baru didownload dari GitHub dan ditulis ke partisi recovery setelah SHA-256-nya cocok. Sistem dan data pengguna tidak diubah."
 
 [settings]
 light_mode = "Mode terang"

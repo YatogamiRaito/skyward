@@ -3,12 +3,33 @@
 
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
+use skyward_config::{ReleaseDate, Releases};
 
 /// Where GitHub answers which release of Skyward is the newest.
 pub const LATEST: &str = "https://api.github.com/repos/kirklin/skyward/releases/latest";
 
 /// The version of GitHub's API the answer is read as.
 const API_VERSION: &str = "2022-11-28";
+
+/// The releases of a phone that has its own, and the one running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dated {
+    pub releases: Releases,
+    /// The date the build that asks was released on.
+    pub running: String,
+}
+
+impl Dated {
+    /// Where GitHub lists the repository's releases, the latest first.
+    fn list(&self) -> String {
+        format!("https://api.github.com/repos/{}/releases?per_page=30", self.releases.repository)
+    }
+}
+
+/// Where GitHub is asked for the newest release.
+pub fn asked_at(dated: Option<&Dated>) -> String {
+    dated.map_or_else(|| LATEST.to_string(), Dated::list)
+}
 
 /// The newest release, as the build of Skyward that asked sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +71,10 @@ impl Build {
 struct Release {
     tag_name: String,
     assets: Vec<Asset>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
 }
 
 #[derive(Deserialize)]
@@ -81,33 +106,58 @@ pub fn newest(answer: &str, codename: &str, running: &str) -> Result<Newest> {
     // Each zip is named skyward-, the tag, the phone's codename, and the
     // stock build the image is made on.
     let start = format!("skyward-{tag}-{codename}-");
-    let build = match release.assets.into_iter().find(|a| a.name.starts_with(&start) && a.name.ends_with(".zip")) {
-        None => None,
-        Some(a) => {
-            let sha256 = a.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")).with_context(|| format!("GitHub gives no SHA-256 of {}", a.name))?;
-            ensure!(sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()), "GitHub gives {} the SHA-256 {sha256}", a.name);
-            Some(Build { sha256: sha256.to_lowercase(), name: a.name, url: a.url, link: a.browser_download_url, size: a.size })
-        }
-    };
+    let build = release.assets.into_iter().find(|a| a.name.starts_with(&start) && a.name.ends_with(".zip")).map(build).transpose()?;
     Ok(Newest { version: version.to_string(), newer: newest > this, build })
 }
 
+/// The zip `a` is, with the SHA-256 GitHub gives of it, which it needs.
+fn build(a: Asset) -> Result<Build> {
+    let sha256 = a.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")).with_context(|| format!("GitHub gives no SHA-256 of {}", a.name))?;
+    ensure!(sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()), "GitHub gives {} the SHA-256 {sha256}", a.name);
+    Ok(Build { sha256: sha256.to_lowercase(), name: a.name, url: a.url, link: a.browser_download_url, size: a.size })
+}
+
+/// The newest of a phone's own releases among those `answer`, GitHub's
+/// list of its repository's, tells of: the one with the latest date in its
+/// tag, whichever was published last. Drafts, prereleases and tags of
+/// another form are passed over.
+pub fn newest_dated(answer: &str, dated: &Dated) -> Result<Newest> {
+    let this: ReleaseDate = dated.running.parse().context("read the release this build is")?;
+    let listed: Vec<Release> = serde_json::from_str(answer).context("read GitHub's answer")?;
+    let day = |r: &Release| r.tag_name.strip_prefix(&dated.releases.tag).and_then(|date| Some((date.parse::<ReleaseDate>().ok()?, date.to_string())));
+    let ((date, version), release) = listed
+        .into_iter()
+        .filter(|r| !r.draft && !r.prerelease)
+        .filter_map(|r| Some((day(&r)?, r)))
+        .max_by_key(|((date, _), _)| *date)
+        .with_context(|| format!("{} has no release tagged {}<date>", dated.releases.repository, dated.releases.tag))?;
+    // The whole name, so that a release's read-only image is never it.
+    let name = format!("skyward-{}.zip", release.tag_name);
+    let build = release.assets.into_iter().find(|a| a.name == name).map(build).transpose()?;
+    Ok(Newest { version, newer: date > this, build })
+}
+
 /// Ask GitHub for Skyward's newest release, and its zip for the phone
-/// `codename` names, as the build of version `running`.
-pub fn ask(agent: &ureq::Agent, codename: &str, running: &str) -> Result<Newest> {
+/// `codename` names, as the build of version `running`; among the phone's
+/// own releases where it has them.
+pub fn ask(agent: &ureq::Agent, codename: &str, running: &str, dated: Option<&Dated>) -> Result<Newest> {
+    let at = asked_at(dated);
     let mut response = agent
-        .get(LATEST)
+        .get(&at)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", API_VERSION)
         .header("User-Agent", format!("Skyward/{running}"))
         .call()
-        .with_context(|| format!("ask {LATEST}"))?;
+        .with_context(|| format!("ask {at}"))?;
     let status = response.status();
-    let body = response.body_mut().read_to_string().with_context(|| format!("read the answer of {LATEST}"))?;
+    let body = response.body_mut().read_to_string().with_context(|| format!("read the answer of {at}"))?;
     if !status.is_success() {
         bail!(refusal(status, &body));
     }
-    newest(&body, codename, running)
+    match dated {
+        Some(dated) => newest_dated(&body, dated),
+        None => newest(&body, codename, running),
+    }
 }
 
 /// Where the file a build's `url` hands out is now, as GitHub's API sends
@@ -226,6 +276,53 @@ mod tests {
         assert_eq!(newest(ANSWERED_013, "fuxi", "0.1.2").unwrap().build, None, "a phone the release has no zip for");
         assert_eq!(newest(ANSWERED_013, "ish", "0.1.2").unwrap().build, None, "the start of another phone's codename");
         assert_eq!(newest(ANSWERED_013, "SHA256SUMS", "0.1.2").unwrap().build, None);
+    }
+
+    /// GitHub's list of releases tagged `tags`, each with the zip, the
+    /// read-only zip and the Odin package of its own.
+    fn listed(tags: &[&str]) -> String {
+        let asset = |tag: &str, name: String| {
+            let link = format!("https://github.com/YatogamiRaito/skyward/releases/download/{tag}/{name}");
+            serde_json::json!({ "url": format!("https://api.github.com/{name}"), "name": name, "size": 7, "digest": format!("sha256:{}", "A1".repeat(32)), "browser_download_url": link })
+        };
+        let release = |tag: &&str| {
+            let names = [format!("skyward-{tag}-readonly.zip"), format!("Skyward-{tag}-AP.tar.md5"), format!("skyward-{tag}.zip")];
+            serde_json::json!({ "tag_name": tag, "draft": false, "prerelease": false, "assets": names.map(|n| asset(tag, n)) })
+        };
+        serde_json::Value::from(tags.iter().map(release).collect::<Vec<_>>()).to_string()
+    }
+
+    fn running(date: &str) -> Dated {
+        Dated { releases: Releases { repository: "YatogamiRaito/skyward".into(), tag: "r8q-".into() }, running: date.into() }
+    }
+
+    #[test]
+    fn a_phone_s_own_releases_go_by_the_date_in_their_tags() {
+        let list = listed(&["r8q-2026.12.09", "v9.9.9", "r8q-2026.12.24-2", "r8q-test", "r8q-2026.12.24", "abc-2027.01.01"]);
+        let n = newest_dated(&list, &running("2026.12.24")).unwrap();
+        assert_eq!((n.version.as_str(), n.newer), ("2026.12.24-2", true));
+        let build = n.build.unwrap();
+        assert_eq!(build.name, "skyward-r8q-2026.12.24-2.zip", "not the read-only one beside it");
+        assert_eq!((build.size, build.sha256), (7, "a1".repeat(32)));
+        assert!(!newest_dated(&list, &running("2026.12.24-2")).unwrap().newer, "the same release");
+        assert!(!newest_dated(&list, &running("2027.01.02")).unwrap().newer, "never back to an older one");
+        assert!(newest_dated(&listed(&["v0.6.1"]), &running("2026.12.24")).is_err(), "none of the phone's own");
+        assert!(newest_dated(&list, &running("0.6.1")).is_err());
+        assert_eq!(asked_at(Some(&running("2026.12.24"))), "https://api.github.com/repos/YatogamiRaito/skyward/releases?per_page=30");
+        assert_eq!(asked_at(None), LATEST);
+    }
+
+    #[test]
+    fn a_phone_s_own_release_is_offered_once_it_is_out_and_only_with_its_zip() {
+        let early = listed(&["r8q-2026.12.24"]);
+        for mark in ["draft", "prerelease"] {
+            let held = early.replace(&format!("\"{mark}\":false"), &format!("\"{mark}\":true"));
+            assert_ne!(held, early);
+            assert!(newest_dated(&held, &running("2026.12.19")).is_err(), "{mark}");
+        }
+        let bare = early.replace("skyward-r8q-2026.12.24.zip", "skyward-r8q-eb741de.img");
+        let n = newest_dated(&bare, &running("2026.12.19")).unwrap();
+        assert!(n.newer && n.build.is_none(), "a release without the zip is told of, and not offered");
     }
 
     #[test]

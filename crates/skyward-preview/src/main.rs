@@ -643,7 +643,7 @@ fn main() -> Result<()> {
     let adding = |app: &mut App, name: &str, security: Security, field: Field, choosing: bool| {
         app.state.adding = Some(Adding { name: name.into(), security, field, choosing });
     };
-    let pages: [PageShot; 243] = [
+    let pages: [PageShot; 247] = [
         ("11-install-light-locked", Screen::Install, false, &|app| {
             app.state.data = Data::Locked { user: 0, keys: Keys::Digits, checking: false };
         }),
@@ -1200,6 +1200,26 @@ fn main() -> Result<()> {
             app.skyward_checked(Ok(skyward_newest()));
             let why = "/dev/block/by-name/recovery_a reads back different from what was written";
             let outcome = Some(SkywardEnd::WriteFailed(vec![Slot::A], why.into()));
+            app.state.skyward_job = Some(SkywardJob { stage: None, rate: 0, waiting: false, outcome, stopping: false });
+        }),
+        // A phone without slots, whose releases go by their date.
+        ("330-skyward-update-light-only-newer", Screen::SkywardUpdate, false, &|app| {
+            skyward_single(app);
+        }),
+        ("331-skyward-update-dark-only-writing", Screen::SkywardUpdate, true, &|app| {
+            skyward_single(app);
+            let stage = Some(SkywardStage::Write { done: 40_000_000, total: 165_388_288 });
+            app.state.skyward_job = Some(SkywardJob { stage, rate: 0, waiting: false, outcome: None, stopping: false });
+        }),
+        ("332-skyward-update-light-only-updated", Screen::SkywardUpdate, false, &|app| {
+            skyward_single(app);
+            let outcome = Some(SkywardEnd::Updated(Vec::new()));
+            app.state.skyward_job = Some(SkywardJob { stage: None, rate: 0, waiting: false, outcome, stopping: false });
+        }),
+        ("333-skyward-update-dark-only-write-failed", Screen::SkywardUpdate, true, &|app| {
+            skyward_single(app);
+            let why = "/dev/block/by-name/recovery reads back different from what was written";
+            let outcome = Some(SkywardEnd::WriteFailed(Vec::new(), why.into()));
             app.state.skyward_job = Some(SkywardJob { stage: None, rate: 0, waiting: false, outcome, stopping: false });
         }),
         ("197-skyward-update-light-unanswered", Screen::SkywardUpdate, false, &|app| {
@@ -2475,6 +2495,14 @@ fn skyward_newest() -> Newest {
 fn skyward_online(app: &mut App) {
     app.state.recovery_partitions = true;
     app.state.wlan = Some(joined(Joining::Connected(router_link())));
+}
+
+/// A phone without slots, whose Skyward has a newer release of its own.
+fn skyward_single(app: &mut App) {
+    app.state.single_recovery = true;
+    app.state.release = Some("2026.12.19".into());
+    app.state.wlan = Some(joined(Joining::Connected(router_link())));
+    app.skyward_checked(Ok(Newest { version: "2026.12.24".into(), ..skyward_newest() }));
 }
 
 /// A page as most previews show it: on a phone whose data partition is

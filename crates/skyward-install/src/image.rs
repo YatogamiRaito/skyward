@@ -385,6 +385,12 @@ pub fn is_skyward<R: Read + Seek>(file: &mut R) -> Result<bool> {
 /// The device configuration a Skyward recovery carries in its ramdisk;
 /// none when `file` is no Skyward recovery.
 pub fn device_config<R: Read + Seek>(file: &mut R) -> Result<Option<Vec<u8>>> {
+    carried(file, skyward_config::ramdisk::CONFIG)
+}
+
+/// What the recovery `file` carries at `path` in its ramdisk; none where
+/// it carries nothing there, or is no recovery.
+pub fn carried<R: Read + Seek>(file: &mut R, path: &str) -> Result<Option<Vec<u8>>> {
     let mut head = Vec::with_capacity(4096);
     file.take(4096).read_to_end(&mut head).context("read the image's first bytes")?;
     if !head.starts_with(BOOT_MAGIC) {
@@ -401,11 +407,11 @@ pub fn device_config<R: Read + Seek>(file: &mut R) -> Result<Option<Vec<u8>>> {
         return Ok(None);
     }
     let read = |entry: &mut dyn Read| {
-        let mut config = Vec::new();
-        entry.read_to_end(&mut config).context("read the device configuration")?;
-        Ok(config)
+        let mut held = Vec::new();
+        entry.read_to_end(&mut held).with_context(|| format!("read {path}"))?;
+        Ok(held)
     };
-    find(ramdisk, |name| name == skyward_config::ramdisk::CONFIG, read).context("read the ramdisk")
+    find(ramdisk, |name| name == path, read).context("read the ramdisk")
 }
 
 /// The partition `name` of `slot` among the links in `dir`.
@@ -764,9 +770,15 @@ pub(crate) mod samples {
     /// Skyward's recovery for the phone `codename` names, its device
     /// configuration naming it.
     pub fn skyward_for(codename: &str) -> Vec<u8> {
+        skyward_with(codename, &[])
+    }
+
+    /// The same, carrying the files `more` names too.
+    pub fn skyward_with(codename: &str, more: &[(&str, &[u8])]) -> Vec<u8> {
         let config = format!("[device]\ncodename = \"{codename}\"\n");
         let mut out = Vec::new();
-        for (name, data) in [("init", &b""[..]), ("system/bin/recovery", b""), ("skyward/device.toml", config.as_bytes())] {
+        let own = [("init", &b""[..]), ("system/bin/recovery", b""), ("skyward/device.toml", config.as_bytes())];
+        for (name, data) in own.iter().chain(more).copied() {
             let mut entry = cpio::NewcBuilder::new(name).mode(0o100644).write(out, data.len() as u32);
             entry.write_all(data).unwrap();
             out = entry.finish().unwrap();

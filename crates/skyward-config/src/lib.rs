@@ -17,6 +17,9 @@ pub mod ramdisk {
     /// Where it is there, the recovery starts in read-only mode: every
     /// partition but misc is held, and nothing that writes starts.
     pub const READ_ONLY: &str = "skyward/read-only";
+    /// The release the image was packed as, such as 2026.12.24, where the
+    /// device's releases are its own ([`super::Releases`]).
+    pub const RELEASE: &str = "skyward/release";
     /// The recovery's own mount table, which init and install scripts read
     /// (as /etc/recovery.fstab, /etc linking to /system/etc).
     pub const RECOVERY_FSTAB: &str = "system/etc/recovery.fstab";
@@ -114,6 +117,10 @@ pub struct DeviceConfig {
     /// whose server the recovery knows.
     #[serde(default)]
     pub update: Option<Update>,
+    /// Where the releases of Skyward for this phone are, on phones whose
+    /// releases are not among upstream's. None: upstream's, by version.
+    #[serde(default)]
+    pub releases: Option<Releases>,
     /// The stock build the recovery is made on.
     #[serde(default)]
     pub stock: Option<Stock>,
@@ -131,6 +138,46 @@ pub struct DeviceConfig {
     /// nothing is written there for it.
     #[serde(default)]
     pub keep_last_start: bool,
+}
+
+/// Releases of Skyward for one phone, in a repository of their own on
+/// GitHub, each tagged with a prefix and its date, such as r8q-2026.12.24,
+/// and holding `skyward-<tag>.zip`, the image alone in it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Releases {
+    /// The repository, as `owner/name`.
+    pub repository: String,
+    /// What a release's tag has before its date.
+    pub tag: String,
+}
+
+/// The date a release is named by, such as 2026.12.24, and the count of a
+/// further one on that day, such as 2026.12.24-2: ordered as they came out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ReleaseDate {
+    year: u16,
+    month: u8,
+    day: u8,
+    again: u8,
+}
+
+impl std::str::FromStr for ReleaseDate {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        let read = || -> Option<ReleaseDate> {
+            let digits = |s: &str, len: usize| (s.len() == len && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<u16>().ok()).flatten();
+            let (date, again) = match text.split_once('-') {
+                Some((date, again)) => (date, digits(again, again.len().min(2)).filter(|n| *n >= 2 && !again.starts_with('0'))?),
+                None => (text, 1),
+            };
+            let mut parts = date.split('.');
+            let (year, month, day) = (digits(parts.next()?, 4)?, digits(parts.next()?, 2)?, digits(parts.next()?, 2)?);
+            let whole = parts.next().is_none() && (1..=12).contains(&month) && (1..=31).contains(&day);
+            whole.then_some(ReleaseDate { year, month: month as u8, day: day as u8, again: again as u8 })
+        };
+        read().with_context(|| format!("{text:?} is no release's date, such as 2026.12.24 or 2026.12.24-2"))
+    }
 }
 
 /// SELinux in the recovery, as the packer leaves its policy.
@@ -1301,6 +1348,23 @@ mod tests {
         assert_eq!(wlan.service.as_deref(), Some("android.hardware.wifi.supplicant.ISupplicant/default"));
         assert_eq!(wlan.probe, "http://connect.rom.miui.com/generate_204");
         assert_eq!(cfg.update.expect("its update server is known").server, "https://update.miui.com/updates/miotaV3.php");
+    }
+
+    #[test]
+    fn a_release_is_ordered_by_its_date_and_its_count_that_day() {
+        let date = |s: &str| s.parse::<ReleaseDate>().unwrap();
+        let sorted = ["2026.09.30", "2026.12.09", "2026.12.09-2", "2026.12.09-10", "2026.12.10", "2027.01.01"];
+        assert!(sorted.windows(2).all(|w| date(w[0]) < date(w[1])));
+        for other in ["", "0.6.1", "2026.12", "2026.12.9", "2026.13.01", "2026.12.00", "2026.12.24-1", "2026.12.24-", "2026.12.24-02", "2026.12.24-100", "2026.12.24.1", "2026.12.24-rc", "+026.12.24"] {
+            assert!(other.parse::<ReleaseDate>().is_err(), "{other}");
+        }
+    }
+
+    #[test]
+    fn r8q_updates_from_its_own_releases() {
+        let of = |text| DeviceConfig::parse(text).unwrap().releases;
+        assert_eq!(of(include_str!("../../../devices/r8q.toml")), Some(Releases { repository: "YatogamiRaito/skyward".into(), tag: "r8q-".into() }));
+        assert_eq!(of(include_str!("../../../devices/nezha.toml")), None, "upstream's");
     }
 
     #[test]

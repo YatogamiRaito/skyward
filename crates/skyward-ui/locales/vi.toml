@@ -658,6 +658,10 @@ download_and_update = "Tải xuống và cập nhật"
 from_github = "Phiên bản mới được tải xuống từ GitHub và ghi vào các phân vùng recovery sau khi SHA-256 khớp. Hệ thống và dữ liệu người dùng được giữ nguyên."
 both_slots = "Phiên bản mới được ghi vào phân vùng recovery của khe khởi động lần tới, và của khe còn lại nếu khe đó đang chứa Skyward."
 reboot_to_use = "Sau khi cập nhật, hãy khởi động lại vào recovery để dùng phiên bản mới."
+writing_only = "Đang ghi phân vùng recovery"
+in_only = "Skyward {version} đã nằm trong phân vùng recovery."
+partly_only = "Phân vùng recovery mới được ghi một phần nên khởi động lại vào recovery có thể không chạy được Skyward. Hãy cập nhật lại và khởi động lại sau khi xong."
+from_github_only = "Phiên bản mới được tải xuống từ GitHub và ghi vào phân vùng recovery sau khi SHA-256 khớp. Hệ thống và dữ liệu người dùng được giữ nguyên."
 
 [settings]
 light_mode = "Chế độ sáng"

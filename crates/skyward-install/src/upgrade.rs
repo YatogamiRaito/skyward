@@ -1,10 +1,11 @@
 //! A newer build of Skyward, as its release zips it: the image in the zip,
 //! checked to be Skyward for this phone, and the recovery partitions it
 //! goes into, those of the slot that starts next and of any other slot
-//! that holds Skyward.
+//! that holds Skyward, or the only one of a phone without slots.
 
 use crate::image;
 use anyhow::{ensure, Context, Result};
+use skyward_config::ramdisk;
 use skyward_vab::Slot;
 use std::fs::File;
 use std::io::{Cursor, Read, Seek};
@@ -40,6 +41,18 @@ pub fn check(image: &[u8], codename: &str) -> Result<()> {
     Ok(())
 }
 
+/// Check that `image` is the release named `date`, and writable: a zip
+/// whose image is another build would be offered again after each update,
+/// and one in read-only mode could never be updated again.
+pub fn check_release(image: &[u8], date: &str) -> Result<()> {
+    let carried = |path| image::carried(&mut Cursor::new(image), path).context("look into the image");
+    let release = carried(ramdisk::RELEASE)?.context("the image does not say which release it is")?;
+    let release = std::str::from_utf8(&release).context("the image's release is not text")?.trim();
+    ensure!(release == date, "the image is the release {release}, not {date}");
+    ensure!(carried(ramdisk::READ_ONLY)?.is_none(), "the image starts in read-only mode");
+    Ok(())
+}
+
 /// The slots whose recovery partition, among the links in `dir`, the newer
 /// build goes into, slot A first: `next`, the slot that starts next, and
 /// any other whose partition holds Skyward now, any build of it.
@@ -57,16 +70,20 @@ pub fn slots(dir: &Path, next: Slot) -> Result<Vec<Slot>> {
 }
 
 /// Write `image` into the recovery partitions of `slots`, among the links
-/// in `dir`, and read each back; `progress` hears the bytes so far, of all.
+/// in `dir`, and read each back; no slots, on a phone without them, is its
+/// only recovery partition. `progress` hears the bytes so far, of all.
 pub fn write(dir: &Path, image: &[u8], slots: &[Slot], progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
-    let devices: Vec<PathBuf> = slots.iter().map(|&slot| image::device(dir, PARTITION, slot)).collect();
+    let devices: Vec<PathBuf> = match slots {
+        [] => vec![dir.join(PARTITION)],
+        slots => slots.iter().map(|&slot| image::device(dir, PARTITION, slot)).collect(),
+    };
     image::flash(&mut Cursor::new(image), image.len() as u64, &devices, progress)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image::samples::{recovery, skyward_for};
+    use crate::image::samples::{recovery, skyward_for, skyward_with};
     use std::io::Write;
 
     /// A zip of `entries`, each a name and what it holds.
@@ -102,6 +119,39 @@ mod tests {
         assert_eq!(e.to_string(), "the image is Skyward for nezha, not for ishtar");
         assert_eq!(check(&recovery(false), "ishtar").unwrap_err().to_string(), "the image is not Skyward");
         assert!(check(&recovery(true), "ishtar").is_err(), "a device configuration that names no phone");
+    }
+
+    #[test]
+    fn only_the_release_offered_goes_in_and_never_a_read_only_one() {
+        let release = skyward_with("r8q", &[("skyward/release", b"2026.12.24\n")]);
+        assert!(check(&release, "r8q").is_ok() && check_release(&release, "2026.12.24").is_ok());
+        assert_eq!(check_release(&release, "2026.12.25").unwrap_err().to_string(), "the image is the release 2026.12.24, not 2026.12.25");
+        assert_eq!(check_release(&skyward_for("r8q"), "2026.12.24").unwrap_err().to_string(), "the image does not say which release it is");
+        let held = skyward_with("r8q", &[("skyward/release", b"2026.12.24\n"), ("skyward/read-only", b"held")]);
+        assert_eq!(check_release(&held, "2026.12.24").unwrap_err().to_string(), "the image starts in read-only mode");
+    }
+
+    #[test]
+    fn a_phone_without_slots_has_the_build_in_its_only_recovery_partition() {
+        let (older, newer) = (recovery(true), skyward_for("r8q"));
+        let size = older.len().max(newer.len()) + 4096;
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["recovery", "boot"] {
+            let mut bytes = older.clone();
+            bytes.resize(size, 0);
+            std::fs::write(dir.path().join(name), bytes).unwrap();
+        }
+        write(dir.path(), &newer, &[], &mut |_, _| {}).unwrap();
+        assert_eq!(&std::fs::read(dir.path().join("recovery")).unwrap()[..newer.len()], &newer[..]);
+        assert_eq!(&std::fs::read(dir.path().join("boot")).unwrap()[..older.len()], &older[..], "nothing else is written");
+        let slotted = partitions(&older, &older, size);
+        assert!(write(slotted.path(), &newer, &[], &mut |_, _| {}).is_err(), "a phone with slots has no such partition");
+        assert!(!slotted.path().join("recovery").exists(), "and none is made");
+        let small = tempfile::tempdir().unwrap();
+        std::fs::write(small.path().join("recovery"), vec![1u8; newer.len() - 1]).unwrap();
+        let mut told = false;
+        assert!(write(small.path(), &newer, &[], &mut |_, _| told = true).is_err(), "an image larger than the partition");
+        assert!(!told && std::fs::read(small.path().join("recovery")).unwrap().iter().all(|b| *b == 1), "is turned down before a byte is written");
     }
 
     /// Recovery partitions of `size` bytes holding `a` and `b`.

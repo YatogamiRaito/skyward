@@ -653,6 +653,10 @@ download_and_update = "ダウンロードしてアップデート"
 from_github = "新しいバージョンは GitHub からダウンロードされ、SHA-256 の検証後に recovery パーティションへ書き込まれます。システムとユーザーデータは変更されません。"
 both_slots = "新しいバージョンは、次回起動するスロットの recovery パーティションに書き込まれます。もう一方のスロットに Skyward がある場合は、そちらにも書き込まれます。"
 reboot_to_use = "アップデート後、リカバリモードへ再起動すると新しいバージョンを使用できます。"
+writing_only = "recovery パーティションに書き込み中"
+in_only = "Skyward {version} を recovery パーティションに書き込みました。"
+partly_only = "recovery パーティションは一部しか書き込まれていないため、リカバリモードへ再起動しても Skyward が起動しない可能性があります。もう一度アップデートし、完了してから再起動してください。"
+from_github_only = "新しいバージョンは GitHub からダウンロードされ、SHA-256 の検証後に recovery パーティションへ書き込まれます。システムとユーザーデータは変更されません。"
 
 [settings]
 light_mode = "ライトモード"

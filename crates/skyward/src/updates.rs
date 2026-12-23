@@ -7,7 +7,7 @@
 use anyhow::{Context, Result};
 use skyward_install::upgrade;
 use skyward_net::download::{self, Damaged, Failure, Next, NoRoom, Progress, Refused, Sum, Tries};
-use skyward_net::github::{self, Build, Newest};
+use skyward_net::github::{self, Build, Dated, Newest};
 use skyward_net::http::{self, Servers};
 use skyward_net::reach::{self, Reach};
 use skyward_net::release::{self, Installed, Release, Unanswered};
@@ -44,14 +44,16 @@ pub enum Task {
     Download { server: String, probe: String, installed: Installed, release: Release, path: PathBuf },
     /// Ask GitHub for Skyward's newest release and its zip for the phone
     /// `codename` names; where that fails, `probe` says whether the network
-    /// is why.
-    CheckSkyward { probe: String, codename: String },
+    /// is why. `dated` names the phone's own releases, where it has them.
+    CheckSkyward { probe: String, codename: String, dated: Option<Dated> },
     /// Download `build` to `path`, waiting for the network as a system's
     /// package does, check that its image is Skyward for the phone
     /// `codename` names, and write the image into the recovery partitions
     /// of the slot that starts next and of any other slot that holds
-    /// Skyward.
-    UpdateSkyward { build: Build, probe: String, codename: String, path: PathBuf },
+    /// Skyward, or into the only one of a phone without slots. Where the
+    /// phone has its own releases, `release` is the date of this one, which
+    /// the image must say it is.
+    UpdateSkyward { build: Build, probe: String, codename: String, release: Option<String>, path: PathBuf },
 }
 
 pub enum Event {
@@ -74,7 +76,8 @@ pub enum Event {
 
 pub enum End {
     Downloaded,
-    /// Skyward's build is in the recovery partitions of these slots.
+    /// Skyward's build is in the recovery partitions of these slots; of
+    /// none, on a phone without slots, in its only one.
     Updated(Vec<Slot>),
     Stopped,
     Failed(Failure),
@@ -149,19 +152,20 @@ impl Worker {
                     let end = fetch(&servers, &probe, release.urls.clone(), &package, &stopping, &using, &tell, &mut refused);
                     tell(Event::Ended(end));
                 }
-                Task::CheckSkyward { probe, codename } => {
+                Task::CheckSkyward { probe, codename, dated } => {
                     let a = http::agent(servers.clone());
                     *using.lock().expect("the agent is not held by a thread that panicked") = Some(a.clone());
-                    let answer = github::ask(&a, &codename, skyward_info::VERSION).map_err(|e| unanswered(&e, github::LATEST, &probe, &servers));
+                    let answer = github::ask(&a, &codename, skyward_info::VERSION, dated.as_ref())
+                        .map_err(|e| unanswered(&e, &github::asked_at(dated.as_ref()), &probe, &servers));
                     tell(Event::SkywardChecked(answer));
                 }
                 // GitHub's API hands the zip out at a short-lived address
                 // of the file itself, which it gives again once one has
                 // run out and is turned down; the release's link on
                 // github.com is tried after it.
-                Task::UpdateSkyward { build, probe, codename, path } => {
+                Task::UpdateSkyward { build, probe, codename, release, path } => {
                     // A build that would not be written is not downloaded.
-                    if let Some(end) = short_of_charge() {
+                    if let Some(end) = short_of_charge().or_else(held_read_only) {
                         tell(Event::Ended(end));
                         return;
                     }
@@ -192,7 +196,7 @@ impl Worker {
                         // Stopping asked for as the last of it came is
                         // stopping still: nothing is written.
                         End::Downloaded if stopping.load(Ordering::Relaxed) => End::Stopped,
-                        End::Downloaded => write(&path, &codename, &tell),
+                        End::Downloaded => write(&path, &codename, release.as_deref(), &tell),
                         other => other,
                     };
                     // The zip is held in memory, and is done with once
@@ -422,12 +426,19 @@ fn short_of_charge() -> Option<End> {
     }
 }
 
+/// How updating Skyward ends before anything is downloaded where this
+/// recovery runs in read-only mode, which writes no partition.
+fn held_read_only() -> Option<End> {
+    skyward_block::guard::writes_allowed("updating Skyward").err().map(|e| End::NotWritten(format!("{e:#}")))
+}
+
 /// Write the image in the zip at `path`, once it is Skyward for the phone
-/// `codename` names, into the recovery partitions of the slot that starts
-/// next and of any other slot that holds Skyward, telling how far that has
-/// come. The charge is looked at again first, the download having taken
+/// `codename` names, and the `release` offered where that is named, into
+/// the recovery partitions of the slot that starts next and of any other
+/// slot that holds Skyward, or into the only one of a phone without slots,
+/// telling how far that has come. The charge is looked at again first, the download having taken
 /// its time.
-fn write(path: &Path, codename: &str, tell: &dyn Fn(Event)) -> End {
+fn write(path: &Path, codename: &str, release: Option<&str>, tell: &dyn Fn(Event)) -> End {
     if let Some(end) = short_of_charge() {
         return end;
     }
@@ -435,8 +446,14 @@ fn write(path: &Path, codename: &str, tell: &dyn Fn(Event)) -> End {
     let ready = || -> Result<(Vec<u8>, Vec<Slot>)> {
         let image = upgrade::unzip(path)?;
         upgrade::check(&image, codename)?;
-        let next = skyward_vab::boot::next_slot().context("ask which slot starts next")?;
-        Ok((image, upgrade::slots(dir, next)?))
+        if let Some(date) = release {
+            upgrade::check_release(&image, date)?;
+        }
+        let slots = match skyward_vab::current_slot().context("ask whether the phone has slots")? {
+            None => Vec::new(),
+            Some(_) => upgrade::slots(dir, skyward_vab::boot::next_slot().context("ask which slot starts next")?)?,
+        };
+        Ok((image, slots))
     };
     let (image, slots) = match ready() {
         Ok(ready) => ready,

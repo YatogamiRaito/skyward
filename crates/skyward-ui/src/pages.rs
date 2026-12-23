@@ -3049,11 +3049,20 @@ pub fn skyward_update(cx: &Ctx) -> Frame {
     let mut c = long_page(cx);
     let top = t.m.content_top;
     let mut out = Vec::new();
+    // Releases that go by their date are told apart by it, not by the
+    // version they share.
+    let version = match &cx.state.release {
+        Some(date) => format!("{VERSION} · {date}"),
+        None => VERSION.to_string(),
+    };
     let y = widgets::section_first(&mut c, t, f, top, l.pick(texts::common::THIS_PHONE));
-    let y = widgets::info_card(&mut c, t, f, y, &[(l.pick(texts::update::CURRENT_VERSION), VERSION.to_string())]);
+    let y = widgets::info_card(&mut c, t, f, y, &[(l.pick(texts::update::CURRENT_VERSION), version)]);
     let y = widgets::section(&mut c, t, f, y, l.pick(texts::update::ONLINE));
     let y = skyward_online(&mut c, cx, y, &mut out);
-    let points = [l.pick(texts::skyward_update::FROM_GITHUB), l.pick(texts::skyward_update::BOTH_SLOTS), l.pick(texts::skyward_update::REBOOT_TO_USE)];
+    let points = match cx.state.single_recovery {
+        true => vec![l.pick(texts::skyward_update::FROM_GITHUB_ONLY), l.pick(texts::skyward_update::REBOOT_TO_USE)],
+        false => vec![l.pick(texts::skyward_update::FROM_GITHUB), l.pick(texts::skyward_update::BOTH_SLOTS), l.pick(texts::skyward_update::REBOOT_TO_USE)],
+    };
     let y = widgets::notes(&mut c, t, f, y + t.m.card_gap, l.pick(texts::common::NOTES), &points);
     Frame::new(t, fit(c, t, y), out, l.pick(texts::page::SKYWARD_UPDATE), top)
 }
@@ -3099,7 +3108,7 @@ fn skyward_online(c: &mut Canvas, cx: &Ctx, y: f32, out: &mut Vec<Hit>) -> f32 {
                 Some(SkywardStage::Download(p)) => downloaded(l, p, job.rate),
                 Some(SkywardStage::Write { done, total }) => {
                     let part = share(done, total);
-                    (l.pick(texts::skyward_update::WRITING), texts::common::share_done(l, percent(part)), Some(part))
+                    (l.pick(if s.single_recovery { texts::skyward_update::WRITING_ONLY } else { texts::skyward_update::WRITING }), texts::common::share_done(l, percent(part)), Some(part))
                 }
             };
             let y = widgets::progress_card(c, t, f, y + gap, heading, &detail, share);
@@ -3114,6 +3123,7 @@ fn skyward_online(c: &mut Canvas, cx: &Ctx, y: f32, out: &mut Vec<Hit>) -> f32 {
         }
         Some(SkywardJob { outcome: Some(SkywardEnd::Updated(slots)), .. }) => {
             let detail = match slots.as_slice() {
+                [] => texts::skyward_update::in_only(l, version),
                 [slot] => texts::skyward_update::in_one(l, version, slot.letter()),
                 [a, b] => texts::skyward_update::in_two(l, version, a.letter(), b.letter()),
                 other => unreachable!("a phone has two slots, and Skyward went into {other:?}"),
@@ -3135,6 +3145,7 @@ fn skyward_online(c: &mut Canvas, cx: &Ctx, y: f32, out: &mut Vec<Hit>) -> f32 {
                 }
                 Some(SkywardEnd::WriteFailed(slots, why)) => {
                     let warning = match slots.as_slice() {
+                        [] => l.pick(texts::skyward_update::PARTLY_ONLY).to_string(),
                         [slot] => texts::skyward_update::partly_one(l, slot.letter()),
                         [a, b] => texts::skyward_update::partly_two(l, a.letter(), b.letter()),
                         other => unreachable!("a phone has two slots, and Skyward was written to {other:?}"),

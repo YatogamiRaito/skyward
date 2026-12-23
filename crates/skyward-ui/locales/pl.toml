@@ -668,6 +668,10 @@ download_and_update = "Pobierz i zaktualizuj"
 from_github = "Nowa wersja jest pobierana z GitHub i trafia na partycje recovery po sprawdzeniu jej SHA-256. System i dane użytkownika pozostają bez zmian."
 both_slots = "Nowa wersja trafia na partycję recovery slotu, który uruchomi się jako następny, oraz na partycję recovery drugiego slotu, jeśli jest na niej Skyward."
 reboot_to_use = "Po aktualizacji zrestartuj do recovery, aby korzystać z nowej wersji."
+writing_only = "Zapisywanie partycji recovery"
+in_only = "Skyward {version} jest na partycji recovery."
+partly_only = "Partycja recovery została zapisana tylko częściowo, więc restart do recovery może nie uruchomić Skyward. Zaktualizuj ponownie i zrestartuj dopiero po zakończeniu."
+from_github_only = "Nowa wersja jest pobierana z GitHub i trafia na partycję recovery po sprawdzeniu jej SHA-256. System i dane użytkownika pozostają bez zmian."
 
 [settings]
 light_mode = "Tryb jasny"

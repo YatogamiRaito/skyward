@@ -658,6 +658,10 @@ download_and_update = "İndir ve güncelle"
 from_github = "Yeni sürüm GitHub'dan indirilir ve SHA-256 değeri doğrulanınca recovery bölümlerine yazılır. Sisteme ve kullanıcı verilerine dokunulmaz."
 both_slots = "Yeni sürüm, bir sonraki açılışta kullanılacak slotun recovery bölümüne yazılır; diğer slotta Skyward varsa onun recovery bölümüne de yazılır."
 reboot_to_use = "Güncellemeden sonra yeni sürümü kullanmak için kurtarma moduna yeniden başlatın."
+writing_only = "recovery bölümü yazılıyor"
+in_only = "Skyward {version}, recovery bölümüne yazıldı."
+partly_only = "recovery bölümü yalnızca kısmen yazıldı; bu nedenle kurtarma moduna yeniden başlatınca Skyward açılmayabilir. Yeniden güncelleyin ve işlem bitince yeniden başlatın."
+from_github_only = "Yeni sürüm GitHub'dan indirilir ve SHA-256 değeri doğrulanınca recovery bölümüne yazılır. Sisteme ve kullanıcı verilerine dokunulmaz."
 
 [settings]
 light_mode = "Açık mod"

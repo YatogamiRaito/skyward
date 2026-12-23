@@ -663,6 +663,10 @@ download_and_update = "Télécharger et mettre à jour"
 from_github = "La nouvelle version est téléchargée depuis GitHub et écrite dans les partitions recovery une fois son SHA-256 vérifié. Le système et les données utilisateur ne sont pas modifiés."
 both_slots = "La nouvelle version est écrite dans la partition recovery du slot qui démarrera ensuite, et dans celle de l’autre slot si elle contient Skyward."
 reboot_to_use = "Une fois la mise à jour terminée, redémarrez en recovery pour utiliser la nouvelle version."
+writing_only = "Écriture de la partition recovery"
+in_only = "Skyward {version} est dans la partition recovery."
+partly_only = "La partition recovery n’a été écrite qu’en partie\u00A0; un redémarrage en recovery risque de ne pas lancer Skyward. Relancez la mise à jour, puis redémarrez une fois celle-ci terminée."
+from_github_only = "La nouvelle version est téléchargée depuis GitHub et écrite dans la partition recovery une fois son SHA-256 vérifié. Le système et les données utilisateur ne sont pas modifiés."
 
 [settings]
 light_mode = "Mode clair"

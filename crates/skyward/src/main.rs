@@ -1309,6 +1309,9 @@ fn info_text(config: &str) -> Result<String> {
     writeln!(out, "battery       = {:?}", i.battery)?;
     writeln!(out, "boot          = {:?}", i.boot)?;
     writeln!(out, "recovery      = {}", skyward_info::VERSION)?;
+    if let Ok(date) = std::fs::read_to_string(Path::new("/").join(skyward_config::ramdisk::RELEASE)) {
+        writeln!(out, "release       = {}", date.trim())?;
+    }
     match i.slot {
         Some(s) => writeln!(out, "current_slot  = {}", s.suffix())?,
         None => writeln!(out, "current_slot  = (not A/B)")?,

@@ -1262,6 +1262,19 @@ fn show_closed(app: &mut App, closed: &[Closed], now: u64) -> Result<()> {
     Ok(())
 }
 
+/// The phone's own releases of Skyward and the one this is, where the phone
+/// has them and the ramdisk says which: an image packed without its date
+/// cannot tell a newer one, and offers none.
+fn own_releases(cfg: &DeviceConfig) -> Result<Option<skyward_net::github::Dated>> {
+    let Some(releases) = &cfg.releases else { return Ok(None) };
+    let path = Path::new("/").join(skyward_config::ramdisk::RELEASE);
+    match fs::read_to_string(&path) {
+        Ok(date) => Ok(Some(skyward_net::github::Dated { releases: releases.clone(), running: date.trim().to_string() })),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("read {}", path.display())),
+    }
+}
+
 /// What the file manager lists for a folder: its entries, folders and
 /// links to folders first, then by name ignoring case, each folder with how
 /// many entries it holds. An entry gone by the time it is looked at, as
@@ -1847,6 +1860,11 @@ impl<'a> Pages<'a> {
         let by_name = Path::new(skyward_block::BY_NAME);
         let both = |base: &str| -> Result<bool> { Ok(by_name.join(format!("{base}_a")).try_exists()? && by_name.join(format!("{base}_b")).try_exists()?) };
         app.state.recovery_partitions = both("recovery")?;
+        // A phone without slots updates Skyward from its own releases, which
+        // go by the date this one was packed with.
+        let dated = own_releases(cfg)?;
+        app.state.release = dated.as_ref().map(|d| d.running.clone());
+        app.state.single_recovery = dated.is_some() && !cfg.device.ab && by_name.join("recovery").try_exists()?;
         app.state.dual_boot = app.state.recovery_partitions && both("boot")? && both("init_boot")?;
         // The second system's work; the systems are read at once, for the home
         // page to name the one that starts, once a switch cut off before is
@@ -3369,7 +3387,7 @@ impl Pages<'_> {
             Effect::CheckSkyward => {
                 ensure!(self.skyward_checker.is_none(), "GitHub is being asked already");
                 let probe = cfg.wlan.as_ref().context("the phone's WLAN is not brought up")?.probe.clone();
-                let task = updates::Task::CheckSkyward { probe, codename: cfg.device.codename.clone() };
+                let task = updates::Task::CheckSkyward { probe, codename: cfg.device.codename.clone(), dated: own_releases(cfg)? };
                 self.skyward_checker = Some(updates::Worker::start(task, self.servers.clone())?);
             }
             // The zip goes into the recovery's own folder, which is
@@ -3381,7 +3399,12 @@ impl Pages<'_> {
                 skyward_sys::kmsg(&format!("updating Skyward to {}", build.name))?;
                 let path = Path::new(skyward_sys::RUN).join(&build.name);
                 let probe = cfg.wlan.as_ref().context("the phone's WLAN is not brought up")?.probe.clone();
-                let task = updates::Task::UpdateSkyward { build, probe, codename: cfg.device.codename.clone(), path };
+                // The page offers no build but the newest release's.
+                let release = match &cfg.releases {
+                    Some(_) => Some(self.app.state.skyward_newest().context("the newest release is not known")?.version.clone()),
+                    None => None,
+                };
+                let task = updates::Task::UpdateSkyward { build, probe, codename: cfg.device.codename.clone(), release, path };
                 self.skyward_updater = Some(updates::Worker::start(task, self.servers.clone())?);
             }
             Effect::StopSkywardUpdate => self.skyward_updater.as_ref().context("Skyward is not being updated")?.stop(),

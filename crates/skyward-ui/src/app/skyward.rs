@@ -40,7 +40,8 @@ pub enum SkywardStage {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SkywardEnd {
-    /// The build is in the recovery partitions of these slots.
+    /// The build is in the recovery partitions of these slots; of none, on
+    /// a phone without slots, in its only one.
     Updated(Vec<Slot>),
     /// The download was stopped; what it downloaded is kept to go on from.
     Stopped,
@@ -52,8 +53,9 @@ pub enum SkywardEnd {
     /// The build could not go in, or where it goes could not be told: why.
     /// Nothing was written.
     NotWritten(String),
-    /// Writing it into the recovery partitions of these slots failed, after
-    /// some of it was written: why.
+    /// Writing it into the recovery partitions of these slots, or the only
+    /// one of a phone without them, failed after some of it was written:
+    /// why.
     WriteFailed(Vec<Slot>, String),
 }
 
@@ -172,6 +174,27 @@ mod tests {
         assert_eq!(tap_at(&mut app, &f, &i, Action::RebootTo(Target::Recovery), 5000), vec![Effect::Reboot(Target::Recovery)]);
         app.key(Key::Back, 5100);
         assert_eq!(app.screen(), Screen::Settings);
+    }
+
+    #[test]
+    fn a_phone_without_slots_updates_skyward_in_its_only_recovery_partition() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Settings, W, H, PPD);
+        app.state.wlan = Some(connected("Skyward"));
+        app.state.single_recovery = true;
+        app.state.release = Some("2026.12.19".into());
+        app.refresh();
+        assert_eq!(tap(&mut app, &f, &i, Action::Open(Screen::SkywardUpdate)), vec![Effect::CheckSkyward]);
+        let newest = Newest { version: "2026.12.24".into(), ..skyward_newest(true) };
+        app.skyward_checked(Ok(newest.clone()));
+        assert_eq!(tap(&mut app, &f, &i, Action::UpdateSkyward), vec![Effect::UpdateSkyward(newest.build.unwrap())]);
+        app.skyward_progress(SkywardStage::Write { done: 1, total: 2 }, 0);
+        app.frame(&f, &i);
+        app.skyward_ended(SkywardEnd::WriteFailed(Vec::new(), "it reads back different".into()), 0);
+        assert!(app.frame(&f, &i).hits.iter().any(|h| h.action == Action::UpdateSkyward), "a partition partly written can be written again");
+        app.state.skyward_job.as_mut().unwrap().outcome = Some(SkywardEnd::Updated(Vec::new()));
+        app.refresh();
+        assert!(app.frame(&f, &i).hits.iter().any(|h| h.action == Action::RebootTo(Target::Recovery)));
     }
 
     #[test]
