@@ -159,8 +159,9 @@ careful_reset = true
 efs = ["efs", "sec_efs", "modemst1", "modemst2", "fsg", "fsc", "mdm1m9kefs1", "mdm1m9kefs2", "mdm1m9kefs3", "mdm1m9kefsc", "omr", "optics"]
 # The guard holds every one of these against everything but this: a backup of them made on this very phone (by its serial
 # number) goes back, all of them together, what they hold now being kept in /cache/efs first (docs/r8q-port.md
-# K33). Not yet tried on the phone.
-efs_restore = true
+# K33). Off until it has been tried on a phone: a fault in it could cost the IMEI. Off, a backup holds the partitions
+# of `efs` and a restore leaves them alone.
+efs_restore = false
 # Backed up along with them and never written back: what the bootloader, the secure world and its processor keep of this
 # phone (persistent is factory reset protection). An older copy of these written back may keep the phone from starting or
 # its data from opening; a copy is kept for who repairs it by hand. They compress to next to nothing.
